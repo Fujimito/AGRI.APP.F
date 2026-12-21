@@ -15,7 +15,7 @@ const {
 
 // 表示用のアプリ版数。更新を配布するときは sw.js の CACHE_VERSION も同じ番号に上げる
 // (キャッシュが切り替わらないと、画面の版数だけ新しくなって中身が古いままになる)
-const APP_VERSION = "v9.47";
+const APP_VERSION = "v9.48";
 // GASのウェブアプリURLの形。ここから外れた先へ送ると、防除記録(圃場名・作物・
 // 薬剤・記録者名・圃場の緯度経度)が第三者のサーバーへ渡ってしまう。
 // ただし一致しないURLの保存を止めることはしない。Googleが将来URLの形を変えたとき、
@@ -1682,7 +1682,8 @@ function App() {
   useEffect(() => {
     // 作業タブでも取りに行く。他の端末が組んだその日の予定は、
     // 開いたときに入っていないと意味がない
-    if (tab === "map" || tab === "work") autoPullShared();
+    // 防除記録タブも、他の端末の実績を見るために取りに行く(v9.48)
+    if (tab === "map" || tab === "work" || tab === "records") autoPullShared();
   }, [tab]);
   // 作業日を切り替えたときも取り直す(明日の予定を見に行く場合)
   useEffect(() => {
@@ -3488,40 +3489,8 @@ function App() {
     autoPushChems();
   };
   const exportCSV = () => {
-    // 末尾のゼロ落としは stripTrailingZeros に任せる。以前は小数点の有無を見ずに
-    // 削っていたため、桁数0で呼ぶと "100" が "1" になる取り違えが起きえた。
-    const plain = (n, d = 2) => isFinite(n) && n !== "" ? stripTrailingZeros(Number(n).toFixed(d)) : "";
-    // 圃場名や備考にカンマ・改行・引用符が入っても列がずれないよう、CSV の
-    // 決まりどおり二重引用符で囲む。以前は備考だけカンマを空白に潰していたため、
-    // 圃場名に「A圃場,西」のような名前を付けると列が1つ増えて崩れていた
-    // 圃場名や備考が「=」「+」などで始まると、Excelがそれを数式として計算してしまう
-    // (=1+1 が 2 になるだけでなく、外部を呼び出す式を書かれると危ない)。
-    // 先頭にアポストロフィを足すと Excel は文字列として扱うので、必ず前置する
-    const csvCell = v => {
-      let t = v === null || v === undefined ? "" : String(v);
-      if (/^[=+\-@\t\r\n]/.test(t)) t = "'" + t;
-      return /["\r\n,]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
-    };
-    const head = "散布日,圃場,作物,面積(a),薬剤数,薬剤内容,総量(L),水量(L),実散布量(L),フライト数,フライト内訳,状態,報告日,備考\n";
-    const body = works.map(w => {
-      const f = resolveWork(w);
-      const chems = w.chems || []; // 移行データや共有データには薬剤欄が無いことがある
-      // 固形剤は g。画面は v8.78 で切り替えたが、CSV だけ mL のままだった。
-      // 数値は同じ(1mL = 1g で計算している)が、渡された人が粉を
-      // 体積で量ると量が狂う。提出する記録なので表記を揃える(v8.84)
-      const chemsStr = chems.map(c => c.name + "(" + useLabel(c.use) + "・" + formLabel(c.form) + "・" + c.ratio + "倍・" + (isFinite(c.ml) ? Math.round(c.ml) : 0) + (agriAmountUnit(c.form) === "kg" ? "g" : "mL") + ")").join(" / ");
-      const flights = w.flights || [];
-      const flightStr = flights.length > 1 ? flights.map(fl => plain(fl, 1) + "L").join(" + ") : "";
-      return [w.workDate, f.name, f.crop || "", plain(parseFloat(w.reportAreaA || f.areaA), 2), chems.length, chemsStr, plain(w.totalL), plain(w.waterMl / 1000, 3), w.reported ? plain(w.sprayedL) : "", w.reported ? flights.length || 1 : "", flightStr, w.reported ? "散布済" : "調合のみ", w.reportDate || "", w.reportMemo || w.memo || ""].map(csvCell).join(",");
-    }).join("\n");
-    const blob = new Blob(["\uFEFF" + head + body], {
-      type: "text/csv;charset=utf-8"
-    });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = "散布記録_" + today() + ".csv";
-    a.click();
-    URL.revokeObjectURL(a.href);
+    // 中身は防除記録タブの書き出しと共通(worksToCSV)
+    downloadText(worksToCSV(works, resolveWork), "散布記録_" + today() + ".csv");
     flash("CSVを出力しました");
   };
 
@@ -3854,7 +3823,17 @@ function App() {
     // 表示中かどうか。隠れている間は大きさを測れないので採寸を止め、
     // 戻ってきたときに測り直させる
     active: tab === "map"
-  })), tab === "settings" &&/*#__PURE__*/React.createElement(SettingsTab, {
+  })), tab === "records" && /*#__PURE__*/React.createElement(RecordsTab, {
+    works,
+    fields,
+    resolveWork,
+    seasonStart,
+    chemMaster,
+    recorder,
+    areaUnitKey,
+    volUnitKey,
+    flash
+  }), tab === "settings" &&/*#__PURE__*/React.createElement(SettingsTab, {
     areaUnitKey,
     setAreaUnitKey,
     volUnitKey,
@@ -3917,7 +3896,7 @@ function App() {
     style: S.tabbar,
     // app-tabbar: 全画面地図のとき CSS(body.map-full)で隠すための目印(v9.44)
     className: "no-print app-tabbar"
-  }, [["calc", "🧮", "薬剤登録・希釈計算"], ["work", "🚁", "作業予定・進捗確認"], ["map", "🗺", "圃場登録・圃場一覧"], ["settings", "⚙", "設定"]].map(t =>/*#__PURE__*/React.createElement("button", {
+  }, [["calc", "🧮", "薬剤登録・希釈計算"], ["work", "🚁", "作業予定・進捗確認"], ["map", "🗺", "圃場登録・圃場一覧"], ["records", "📖", "防除記録"], ["settings", "⚙", "設定"]].map(t =>/*#__PURE__*/React.createElement("button", {
     key: t[0],
     onClick: () => setTab(t[0]),
     style: {
@@ -3936,7 +3915,8 @@ function App() {
       // 8文字を入れるには字を画面幅に合わせて縮める必要がある。
       // 上限は 13px。1タブの幅は180pxで止めてあるので、
       // タブレットやノートPCではこの大きさがちょうど収まる。
-      fontSize: "clamp(8px, 2.55vw, 13px)",
+      // v9.48: タブが5つになったので 2.55vw → 2.05vw。375pxで1タブ75px・8文字=62px
+      fontSize: "clamp(8px, 2.05vw, 13px)",
       fontWeight: 700,
       lineHeight: 1.3,
       whiteSpace: "nowrap",
@@ -5409,6 +5389,337 @@ function WorkTab(p) {
   // v9.30: 作業リストの一覧表示をやめたので、それを畳んでいた Fragment も消した
 }
 
+// ═══════════════════ 防除記録タブ(v9.48) ═══════════════════
+// 散布済の記録を、期間・圃場・薬剤で絞り込んで見る。
+// 圃場を1つ選ぶと、その圃場の散布履歴と薬剤ごとの使用回数(上限つき)が見える。
+// 絞り込んだ結果をそのまま CSV と印刷に出す。
+// データは端末内の作業(共有で受け取った他端末の記録を含む)なので、圏外でも見られる。
+const RECORD_PAGE = 100; // 一度に描く件数。シーズン全部を一気に描くと重い
+function RecordsTab(p) {
+  const [period, setPeriod] = useState("season");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [field, setField] = useState("");
+  const [chem, setChem] = useState("");
+  const [shown, setShown] = useState(RECORD_PAGE);
+  const range = period === "season" ? {
+    from: p.seasonStart || "",
+    to: ""
+  } : period === "month" ? {
+    from: today().slice(0, 8) + "01",
+    to: ""
+  } : period === "custom" ? {
+    from,
+    to
+  } : {
+    from: "",
+    to: ""
+  };
+  // 圃場の選択肢は、散布済の記録がある圃場だけ
+  const fieldOptions = React.useMemo(() => {
+    const m = new Map();
+    p.works.forEach(w => {
+      if (!w.reported) return;
+      const f = p.resolveWork(w);
+      const k = recordFieldKey(w, f);
+      if (!m.has(k)) m.set(k, f.name || "(名前なし)");
+    });
+    return Array.from(m.entries()).sort((a, b) => a[1].localeCompare(b[1], "ja"));
+  }, [p.works, p.fields]);
+  const list = React.useMemo(() => filterRecords(p.works, p.resolveWork, {
+    from: range.from,
+    to: range.to,
+    field,
+    chem
+  }), [p.works, p.fields, range.from, range.to, field, chem]);
+  const sum = React.useMemo(() => summarizeRecords(list, p.resolveWork), [list]);
+  // 条件が変わったら先頭から描き直す
+  useEffect(() => setShown(RECORD_PAGE), [range.from, range.to, field, chem]);
+  const fieldName = field ? (fieldOptions.find(o => o[0] === field) || [])[1] || "" : "";
+  const limitOf = name => {
+    const m = (p.chemMaster || []).find(x => normalizeChemName(x.name) === name);
+    return m && parseFloat(m.maxUse) > 0 ? parseFloat(m.maxUse) : CHEM_LIMIT_DEFAULT;
+  };
+  const periodLabel = period === "season" ? "今シーズン(" + (p.seasonStart || "—") + "〜)" : period === "month" ? "今月" : period === "custom" ? (from || "最初") + " 〜 " + (to || "今日") : "全期間";
+  const condText = [periodLabel, fieldName && "圃場: " + fieldName, chem.trim() && "薬剤: " + chem.trim()].filter(Boolean).join(" ／ ");
+  const exportCSV = () => {
+    if (!list.length) return;
+    downloadText(worksToCSV(list.slice().reverse(), p.resolveWork), "防除記録_" + today() + ".csv");
+    p.flash && p.flash("CSVを出力しました(" + list.length + "件)");
+  };
+  const inputStyle = {
+    width: "100%",
+    padding: "10px 12px",
+    border: "1.5px solid #D8E0D2",
+    borderRadius: 9,
+    background: "#FAFBF8",
+    color: "#1C2B21",
+    boxSizing: "border-box"
+  };
+  const label = t => /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 13,
+      fontWeight: 700,
+      color: "#66756a",
+      margin: "12px 0 6px"
+    }
+  }, t);
+  return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("section", {
+    style: S.card,
+    className: "no-print"
+  }, /*#__PURE__*/React.createElement("div", {
+    style: S.cardLabel
+  }, "📖 防除記録の絞り込み"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      ...S.segWrap,
+      marginBottom: 0
+    }
+  }, [["season", "今シーズン"], ["month", "今月"], ["all", "全期間"], ["custom", "期間指定"]].map(o => /*#__PURE__*/React.createElement("button", {
+    key: o[0],
+    onClick: () => setPeriod(o[0]),
+    style: {
+      ...S.seg,
+      fontSize: 14,
+      padding: "10px 0",
+      ...(period === o[0] ? S.segOn : {})
+    }
+  }, o[1]))), period === "custom" && /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 8,
+      marginTop: 10
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    value: from,
+    onChange: e => setFrom(e.target.value),
+    style: {
+      ...S.dateInput,
+      fontSize: 16
+    },
+    className: "num",
+    "aria-label": "開始日"
+  }), /*#__PURE__*/React.createElement("span", null, "〜"), /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    value: to,
+    onChange: e => setTo(e.target.value),
+    style: {
+      ...S.dateInput,
+      fontSize: 16
+    },
+    className: "num",
+    "aria-label": "終了日"
+  })), label("圃場"), /*#__PURE__*/React.createElement("select", {
+    value: field,
+    onChange: e => setField(e.target.value),
+    style: inputStyle
+  }, /*#__PURE__*/React.createElement("option", {
+    value: ""
+  }, "すべての圃場"), fieldOptions.map(o => /*#__PURE__*/React.createElement("option", {
+    key: o[0],
+    value: o[0]
+  }, o[1]))), label("薬剤名で探す"), /*#__PURE__*/React.createElement("input", {
+    type: "search",
+    value: chem,
+    onChange: e => setChem(e.target.value),
+    placeholder: "例: スタークル",
+    style: inputStyle
+  }), (field || chem || period !== "season") && /*#__PURE__*/React.createElement("button", {
+    onClick: () => {
+      setPeriod("season");
+      setField("");
+      setChem("");
+    },
+    style: {
+      ...S.smallSecondary,
+      marginTop: 12
+    }
+  }, "条件をもとに戻す")), /*#__PURE__*/React.createElement("section", {
+    style: S.card
+  }, /*#__PURE__*/React.createElement("div", {
+    style: S.cardLabel
+  }, field ? "🌾 " + fieldName + " の散布履歴" : "合計"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      ...S.cardLabel,
+      display: "none"
+    },
+    className: "print-only"
+  }, "防除記録 ", condText), /*#__PURE__*/React.createElement("div", {
+    style: S.totalsBar,
+    className: "num"
+  }, [[sum.count, "件", "散布回数"], [sum.fieldCount, "圃場", "圃場数"], [dispArea(sum.areaA, p.areaUnitKey), areaSuffix(p.areaUnitKey), "合計面積"], [dispVol(sum.sprayL, p.volUnitKey), volSuffix(p.volUnitKey), "散布量"]].map((t, i) => /*#__PURE__*/React.createElement("div", {
+    key: i,
+    style: S.totalsItem
+  }, /*#__PURE__*/React.createElement("div", {
+    style: S.totalsNum
+  }, t[0], /*#__PURE__*/React.createElement("small", {
+    style: S.totalsUnit
+  }, " ", t[1])), /*#__PURE__*/React.createElement("div", {
+    style: S.totalsLabel
+  }, t[2])))), sum.chems.length > 0 && /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 14
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 13,
+      fontWeight: 700,
+      color: "#66756a",
+      marginBottom: 4
+    }
+  }, field ? "薬剤ごとの使用回数と使用量" : "薬剤ごとの使用量"), sum.chems.map(c => {
+    // 使用回数の上限は1圃場あたりの決まりなので、圃場を選んだときだけ並べる
+    const limit = field ? limitOf(c.name) : 0;
+    const over = field && c.count >= limit;
+    return /*#__PURE__*/React.createElement("div", {
+      key: c.name + "@" + c.unit,
+      style: {
+        display: "flex",
+        alignItems: "baseline",
+        gap: 8,
+        padding: "7px 0",
+        borderTop: "1px solid #EEF2EA",
+        fontSize: 15
+      },
+      className: "num"
+    }, /*#__PURE__*/React.createElement("span", {
+      style: {
+        flex: 1,
+        minWidth: 0,
+        fontWeight: 700,
+        color: "#1C2B21",
+        overflowWrap: "anywhere"
+      }
+    }, c.name), /*#__PURE__*/React.createElement("span", {
+      style: {
+        color: over ? "#C74E36" : "#66756a",
+        fontWeight: over ? 800 : 600,
+        whiteSpace: "nowrap"
+      }
+    }, c.count, "回", field ? " / 上限" + limit + "回" : ""), /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontWeight: 700,
+        whiteSpace: "nowrap",
+        minWidth: 76,
+        textAlign: "right"
+      }
+    }, fmtChemAmount(c.amount, c.unit)));
+  }), field && period !== "season" && /*#__PURE__*/React.createElement("p", {
+    style: {
+      ...S.memoLine,
+      marginTop: 8
+    },
+    className: "no-print"
+  }, "※ 使用回数の上限は作期ごとの決まりです。上限と比べるときは「今シーズン」で見てください。"))), /*#__PURE__*/React.createElement("section", {
+    style: S.card
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      flexWrap: "wrap",
+      gap: 8
+    },
+    className: "no-print"
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      ...S.cardLabel,
+      marginBottom: 0
+    }
+  }, "記録 ", list.length, "件"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 8
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    onClick: exportCSV,
+    disabled: !list.length,
+    style: {
+      ...S.smallPrimary,
+      opacity: list.length ? 1 : 0.4
+    }
+  }, "CSV"), /*#__PURE__*/React.createElement("button", {
+    onClick: () => {
+      // 印刷では全件を出す。画面の「もっと見る」で止まっている分も含める
+      setShown(list.length);
+      setTimeout(() => window.print(), 50);
+    },
+    disabled: !list.length,
+    style: {
+      ...S.smallSecondary,
+      opacity: list.length ? 1 : 0.4
+    }
+  }, "印刷"))), list.length === 0 && /*#__PURE__*/React.createElement("p", {
+    style: S.empty
+  }, p.works.some(w => w.reported) ? "この条件に合う記録はありません。" : "散布済の記録はまだありません。作業タブで「散布済」にすると、ここに並びます。"), list.slice(0, shown).map(w => {
+    const f = p.resolveWork(w);
+    const L = sprayVolumeL(w);
+    const by = workBy(w, p.recorder);
+    return /*#__PURE__*/React.createElement("div", {
+      key: w.id,
+      style: S.record
+    }, /*#__PURE__*/React.createElement("div", {
+      style: S.recordHead
+    }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("span", {
+      style: S.recordDate,
+      className: "num"
+    }, w.workDate || w.reportDate), /*#__PURE__*/React.createElement("button", {
+      // 圃場名を押すと、その圃場の履歴に絞り込む
+      onClick: () => setField(recordFieldKey(w, f)),
+      style: {
+        ...S.recordField,
+        marginLeft: 8,
+        border: "none",
+        background: "transparent",
+        padding: 0,
+        cursor: "pointer",
+        textDecoration: field ? "none" : "underline dotted",
+        textAlign: "left"
+      },
+      title: "この圃場の履歴を見る"
+    }, f.name, f.crop ? "(" + f.crop + ")" : "")), by && /*#__PURE__*/React.createElement("span", {
+      style: S.tdSub
+    }, by)), /*#__PURE__*/React.createElement("div", {
+      style: S.recordBody
+    }, /*#__PURE__*/React.createElement("div", {
+      style: S.recordTotal,
+      className: "num"
+    }, "散布 ", /*#__PURE__*/React.createElement("strong", null, dispVol(L, p.volUnitKey), " ", volSuffix(p.volUnitKey)), w.reportAreaA || f.areaA ? " ／ " + dispArea(w.reportAreaA || f.areaA, p.areaUnitKey) + " " + areaSuffix(p.areaUnitKey) : ""), (w.chems || []).map((c, i) => {
+      const ratio = parseFloat(c.ratio);
+      const unit = agriAmountUnit(c.form);
+      const amountL = ratio > 0 ? L / ratio : 0;
+      return /*#__PURE__*/React.createElement("div", {
+        key: i,
+        style: S.recordChem,
+        className: "num"
+      }, /*#__PURE__*/React.createElement("span", {
+        style: {
+          ...S.dot,
+          background: SWATCHES[i % SWATCHES.length]
+        }
+      }), c.name, /*#__PURE__*/React.createElement("span", {
+        style: S.tdSub
+      }, formLabel(c.form), c.ratio ? "・" + c.ratio + "倍" : ""), /*#__PURE__*/React.createElement("span", {
+        style: {
+          marginLeft: "auto",
+          fontWeight: 700
+        }
+      }, ratio > 0 ? fmtChemAmount(unit === "kg" ? amountL : amountL * 1000, unit) : "—"));
+    }), (w.reportMemo || w.memo) && /*#__PURE__*/React.createElement("div", {
+      style: S.memoLine
+    }, "備考:", w.reportMemo || w.memo)));
+  }), list.length > shown && /*#__PURE__*/React.createElement("button", {
+    onClick: () => setShown(shown + RECORD_PAGE),
+    style: {
+      ...S.smallSecondary,
+      width: "100%",
+      marginTop: 10
+    },
+    className: "no-print"
+  }, "もっと見る(残り ", list.length - shown, "件)")));
+}
+
 // ═══════════════════ 作業の進捗バー ═══════════════════
 // 現場で一番知りたい「あと何枚か」を常に見せる。残りの面積・薬液量も添える
 function WorkProgress(p) {
@@ -5666,6 +5977,106 @@ const plannedLFromArea = (areaA, ratePer10a) => {
 
 // その圃場の散布液量(L)。実績があれば実散布量、まだなら調合上の予定量を使う。
 const sprayVolumeL = work => work.reported && parseFloat(work.sprayedL) > 0 ? parseFloat(work.sprayedL) : parseFloat(work.totalL) > 0 ? parseFloat(work.totalL) : parseFloat(work.plannedL) || 0;
+
+// ── 防除記録タブの絞り込みと集計(v9.48) ──
+// 対象は「散布済」の作業だけ。日付は散布した日(workDate)で見る。
+// reportDate は実績を入力した日なので、後日まとめて入れると期間を取り違える
+// (chemWarnings の作期判定と同じ理由)。
+// 他の端末の記録も、共有で受け取っていればここに入る。
+const recordFieldKey = (w, f) => w.fieldId != null ? "id:" + w.fieldId : "name:" + (f && f.name || "");
+function filterRecords(works, resolveWork, opt) {
+  const o = opt || {};
+  const q = normalizeChemName(o.chem || "").toLowerCase();
+  return (works || []).filter(w => {
+    if (!w || !w.reported) return false;
+    const d = String(w.workDate || w.reportDate || "");
+    if (o.from && d < o.from) return false;
+    if (o.to && d > o.to) return false;
+    if (o.field && recordFieldKey(w, resolveWork(w)) !== o.field) return false;
+    if (q && !(w.chems || []).some(c => normalizeChemName(c.name).toLowerCase().includes(q))) return false;
+    return true;
+  }).sort((a, b) => {
+    const da = String(a.workDate || a.reportDate || ""),
+      db = String(b.workDate || b.reportDate || "");
+    return da < db ? 1 : da > db ? -1 : 0;
+  });
+}
+// 絞り込んだ記録の合計。薬剤の使用量は AgriNote 転記(buildAgriGroups)と同じく
+// 「散布液量 ÷ 希釈倍数」で出す。調合した量ではなく実際に撒いた量に対する薬量。
+// 単位は剤型で分ける(固形剤は kg、液剤は mL)。同じ名前でも単位が違えば別の行にする。
+function summarizeRecords(list, resolveWork) {
+  const fieldSet = new Set();
+  let areaA = 0,
+    sprayL = 0;
+  const chems = new Map();
+  (list || []).forEach(w => {
+    const f = resolveWork(w);
+    fieldSet.add(recordFieldKey(w, f));
+    areaA += parseFloat(w.reportAreaA || f.areaA) || 0;
+    const L = sprayVolumeL(w);
+    sprayL += L;
+    (w.chems || []).forEach(c => {
+      const name = normalizeChemName(c.name);
+      if (!name) return;
+      const unit = agriAmountUnit(c.form);
+      const key = name + "@" + unit;
+      const ratio = parseFloat(c.ratio);
+      const amountL = ratio > 0 ? L / ratio : 0;
+      const hit = chems.get(key) || {
+        name,
+        unit,
+        count: 0,
+        amount: 0
+      };
+      hit.count += 1;
+      hit.amount += unit === "kg" ? amountL : amountL * 1000;
+      chems.set(key, hit);
+    });
+  });
+  return {
+    count: (list || []).length,
+    fieldCount: fieldSet.size,
+    areaA,
+    sprayL,
+    chems: Array.from(chems.values()).sort((a, b) => b.count - a.count || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  };
+}
+// 薬量の表示。液剤は 1000mL 以上を L に、固形剤は kg のまま出す
+const fmtChemAmount = (amount, unit) => unit === "kg" ? fmt(amount, 2) + " kg" : amount >= 1000 ? fmt(amount / 1000, 2) + " L" : fmt(Math.round(amount), 0) + " mL";
+
+// 散布記録の CSV。作業タブの「CSV」と防除記録タブの書き出しで同じ形にする。
+// 圃場名や備考にカンマ・改行・引用符が入っても列がずれないよう、CSV の
+// 決まりどおり二重引用符で囲む。先頭が「=」「+」などだと Excel が数式として
+// 計算してしまうので、アポストロフィを前置して文字列にする。
+function worksToCSV(works, resolveWork) {
+  const plain = (n, d = 2) => isFinite(n) && n !== "" ? stripTrailingZeros(Number(n).toFixed(d)) : "";
+  const csvCell = v => {
+    let t = v === null || v === undefined ? "" : String(v);
+    if (/^[=+\-@\t\r\n]/.test(t)) t = "'" + t;
+    return /["\r\n,]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+  };
+  const head = "散布日,圃場,作物,面積(a),薬剤数,薬剤内容,総量(L),水量(L),実散布量(L),フライト数,フライト内訳,状態,報告日,備考\n";
+  const body = (works || []).map(w => {
+    const f = resolveWork(w);
+    const chems = w.chems || []; // 移行データや共有データには薬剤欄が無いことがある
+    // 固形剤は g(v8.84)。提出する記録なので画面と表記を揃える
+    const chemsStr = chems.map(c => c.name + "(" + useLabel(c.use) + "・" + formLabel(c.form) + "・" + c.ratio + "倍・" + (isFinite(c.ml) ? Math.round(c.ml) : 0) + (agriAmountUnit(c.form) === "kg" ? "g" : "mL") + ")").join(" / ");
+    const flights = w.flights || [];
+    const flightStr = flights.length > 1 ? flights.map(fl => plain(fl, 1) + "L").join(" + ") : "";
+    return [w.workDate, f.name, f.crop || "", plain(parseFloat(w.reportAreaA || f.areaA), 2), chems.length, chemsStr, plain(w.totalL), plain(w.waterMl / 1000, 3), w.reported ? plain(w.sprayedL) : "", w.reported ? flights.length || 1 : "", flightStr, w.reported ? "散布済" : "調合のみ", w.reportDate || "", w.reportMemo || w.memo || ""].map(csvCell).join(",");
+  }).join("\n");
+  return "\uFEFF" + head + body;
+}
+function downloadText(text, filename) {
+  const blob = new Blob([text], {
+    type: "text/csv;charset=utf-8"
+  });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
 
 // 作業記録を「作業日 × 調合内容」でまとめ、AgriNote の1レコード分に整形する。
 function buildAgriGroups(works, resolveWork) {

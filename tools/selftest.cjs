@@ -38,6 +38,7 @@ const EXPORTS = [
   "normalizeFieldName", "centerDistanceM", "duplicateFieldGroups", "equivRadiusM",
   "DUP_NEAR_RATIO", "DUP_NEAR_MIN_M", "DUP_AREA_RATIO",
   "computeMixDose",
+  "recordFieldKey", "filterRecords", "summarizeRecords", "fmtChemAmount", "worksToCSV",
 ];
 
 // 末尾の描画開始行を差し替える。ここが変わったらテスト側も直すこと
@@ -2859,6 +2860,46 @@ eq("版数 app.js と sw.js が一致", swVer, t.APP_VERSION);
   eq("混用 共通範囲なしを検知", t.computeMixDose([{ ratio: "16", vMin: "2.5", vMax: "3.0" }, { ratio: "10", vMin: "1.0", vMax: "2.0" }]).noCommonV, true);
   // 倍率未入力の行は無視する
   eq("混用 倍率未入力の行は数えない", t.computeMixDose([{ ratio: "16" }, { ratio: "" }]).valid.length, 1);
+}
+
+// ── 防除記録タブの絞り込み・集計(v9.48) ──────────────────
+{
+  const rs = x => ({ name: "圃場" + x.fieldId, crop: "水稲", areaA: "100" });
+  const W = (id, fieldId, date, chems, extra) => Object.assign({
+    id, fieldId, workDate: date, reported: true, sprayedL: 20, totalL: 20, waterMl: 20000, chems,
+  }, extra || {});
+  const A = [{ name: "スタークル", ratio: "1000", form: "ec" }];
+  const B = [{ name: "ﾌﾞﾗｼﾝ", ratio: "500", form: "wp" }];
+  const ws = [
+    W(1, 1, "2026-06-01", A),
+    W(2, 2, "2026-07-10", B),
+    W(3, 1, "2026-08-05", A.concat(B)),
+    W(4, 1, "2026-08-06", A, { reported: false }),   // 未実施は出さない
+    W(5, 3, "2025-08-01", A),                          // 去年
+  ];
+  eq("記録 散布済だけ・新しい順", t.filterRecords(ws, rs, {}).map(w => w.id).join(","), "3,2,1,5");
+  eq("記録 期間で絞る", t.filterRecords(ws, rs, { from: "2026-01-01" }).length, 3);
+  eq("記録 終了日も効く", t.filterRecords(ws, rs, { from: "2026-01-01", to: "2026-07-31" }).map(w => w.id).join(","), "2,1");
+  eq("記録 圃場で絞る", t.filterRecords(ws, rs, { field: "id:1" }).map(w => w.id).join(","), "3,1");
+  eq("記録 薬剤名は半角カナでも当たる", t.filterRecords(ws, rs, { chem: "ブラシン" }).map(w => w.id).join(","), "3,2");
+  // 日付は散布日(workDate)で見る。後日まとめて入力した reportDate では見ない
+  eq("記録 期間は散布日で判定", t.filterRecords([W(9, 1, "2026-05-31", A, { reportDate: "2026-06-02" })], rs, { from: "2026-06-01" }).length, 0);
+  const sm = t.summarizeRecords(t.filterRecords(ws, rs, { field: "id:1" }), rs);
+  eq("集計 件数", sm.count, 2);
+  eq("集計 圃場数", sm.fieldCount, 1);
+  eq("集計 面積", sm.areaA, 200);
+  eq("集計 散布量", sm.sprayL, 40);
+  const st = sm.chems.find(c => c.name === "スタークル");
+  eq("集計 使用回数", st.count, 2);
+  // 20L ÷ 1000倍 = 20mL を2回
+  eq("集計 液剤の使用量(mL)", Math.round(st.amount * 1000) / 1000, 40);
+  const br = sm.chems.find(c => c.name === "ブラシン");
+  eq("集計 固形剤は kg で 正規化名", br.unit + ":" + Math.round(br.amount * 1000) / 1000, "kg:0.04");
+  eq("薬量表示 1000mL以上はL", t.fmtChemAmount(1500, "mL"), "1.5 L");
+  eq("薬量表示 kg", t.fmtChemAmount(0.04, "kg"), "0.04 kg");
+  const csv = t.worksToCSV([W(1, 1, "2026-06-01", A, { reportMemo: "=1+1" })], rs);
+  eq("CSV 見出しとBOM", csv.indexOf("\uFEFF散布日,圃場"), 0);
+  eq("CSV 数式は文字列化", csv.indexOf("'=1+1") > 0, true);
 }
 
 // ── 結果 ─────────────────────────────────────────────
