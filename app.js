@@ -15,7 +15,7 @@ const {
 
 // 表示用のアプリ版数。更新を配布するときは sw.js の CACHE_VERSION も同じ番号に上げる
 // (キャッシュが切り替わらないと、画面の版数だけ新しくなって中身が古いままになる)
-const APP_VERSION = "v9.47";
+const APP_VERSION = "v9.48";
 // GASのウェブアプリURLの形。ここから外れた先へ送ると、防除記録(圃場名・作物・
 // 薬剤・記録者名・圃場の緯度経度)が第三者のサーバーへ渡ってしまう。
 // ただし一致しないURLの保存を止めることはしない。Googleが将来URLの形を変えたとき、
@@ -1682,7 +1682,8 @@ function App() {
   useEffect(() => {
     // 作業タブでも取りに行く。他の端末が組んだその日の予定は、
     // 開いたときに入っていないと意味がない
-    if (tab === "map" || tab === "work") autoPullShared();
+    // 防除記録タブも、他の端末の実績を見るために取りに行く(v9.48)
+    if (tab === "map" || tab === "work" || tab === "records") autoPullShared();
   }, [tab]);
   // 作業日を切り替えたときも取り直す(明日の予定を見に行く場合)
   useEffect(() => {
@@ -3488,40 +3489,8 @@ function App() {
     autoPushChems();
   };
   const exportCSV = () => {
-    // 末尾のゼロ落としは stripTrailingZeros に任せる。以前は小数点の有無を見ずに
-    // 削っていたため、桁数0で呼ぶと "100" が "1" になる取り違えが起きえた。
-    const plain = (n, d = 2) => isFinite(n) && n !== "" ? stripTrailingZeros(Number(n).toFixed(d)) : "";
-    // 圃場名や備考にカンマ・改行・引用符が入っても列がずれないよう、CSV の
-    // 決まりどおり二重引用符で囲む。以前は備考だけカンマを空白に潰していたため、
-    // 圃場名に「A圃場,西」のような名前を付けると列が1つ増えて崩れていた
-    // 圃場名や備考が「=」「+」などで始まると、Excelがそれを数式として計算してしまう
-    // (=1+1 が 2 になるだけでなく、外部を呼び出す式を書かれると危ない)。
-    // 先頭にアポストロフィを足すと Excel は文字列として扱うので、必ず前置する
-    const csvCell = v => {
-      let t = v === null || v === undefined ? "" : String(v);
-      if (/^[=+\-@\t\r\n]/.test(t)) t = "'" + t;
-      return /["\r\n,]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
-    };
-    const head = "散布日,圃場,作物,面積(a),薬剤数,薬剤内容,総量(L),水量(L),実散布量(L),フライト数,フライト内訳,状態,報告日,備考\n";
-    const body = works.map(w => {
-      const f = resolveWork(w);
-      const chems = w.chems || []; // 移行データや共有データには薬剤欄が無いことがある
-      // 固形剤は g。画面は v8.78 で切り替えたが、CSV だけ mL のままだった。
-      // 数値は同じ(1mL = 1g で計算している)が、渡された人が粉を
-      // 体積で量ると量が狂う。提出する記録なので表記を揃える(v8.84)
-      const chemsStr = chems.map(c => c.name + "(" + useLabel(c.use) + "・" + formLabel(c.form) + "・" + c.ratio + "倍・" + (isFinite(c.ml) ? Math.round(c.ml) : 0) + (agriAmountUnit(c.form) === "kg" ? "g" : "mL") + ")").join(" / ");
-      const flights = w.flights || [];
-      const flightStr = flights.length > 1 ? flights.map(fl => plain(fl, 1) + "L").join(" + ") : "";
-      return [w.workDate, f.name, f.crop || "", plain(parseFloat(w.reportAreaA || f.areaA), 2), chems.length, chemsStr, plain(w.totalL), plain(w.waterMl / 1000, 3), w.reported ? plain(w.sprayedL) : "", w.reported ? flights.length || 1 : "", flightStr, w.reported ? "散布済" : "調合のみ", w.reportDate || "", w.reportMemo || w.memo || ""].map(csvCell).join(",");
-    }).join("\n");
-    const blob = new Blob(["\uFEFF" + head + body], {
-      type: "text/csv;charset=utf-8"
-    });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = "散布記録_" + today() + ".csv";
-    a.click();
-    URL.revokeObjectURL(a.href);
+    // 中身は防除記録タブの書き出しと共通(worksToCSV)
+    downloadText(worksToCSV(works, resolveWork), "散布記録_" + today() + ".csv");
     flash("CSVを出力しました");
   };
 
@@ -3605,9 +3574,7 @@ function App() {
       justifyContent: "space-between",
       gap: 10
     }
-  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
-    style: S.eyebrow
-  }, "TANK MIX NOTE"), /*#__PURE__*/React.createElement("h1", {
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("h1", {
     style: S.title
   }, "農薬散布防除記録")), /*#__PURE__*/React.createElement("div", {
     style: {
@@ -3854,7 +3821,17 @@ function App() {
     // 表示中かどうか。隠れている間は大きさを測れないので採寸を止め、
     // 戻ってきたときに測り直させる
     active: tab === "map"
-  })), tab === "settings" &&/*#__PURE__*/React.createElement(SettingsTab, {
+  })), tab === "records" && /*#__PURE__*/React.createElement(RecordsTab, {
+    works,
+    fields,
+    resolveWork,
+    seasonStart,
+    chemMaster,
+    recorder,
+    areaUnitKey,
+    volUnitKey,
+    flash
+  }), tab === "settings" &&/*#__PURE__*/React.createElement(SettingsTab, {
     areaUnitKey,
     setAreaUnitKey,
     volUnitKey,
@@ -3917,18 +3894,16 @@ function App() {
     style: S.tabbar,
     // app-tabbar: 全画面地図のとき CSS(body.map-full)で隠すための目印(v9.44)
     className: "no-print app-tabbar"
-  }, [["calc", "🧮", "薬剤登録・希釈計算"], ["work", "🚁", "作業予定・進捗確認"], ["map", "🗺", "圃場登録・圃場一覧"], ["settings", "⚙", "設定"]].map(t =>/*#__PURE__*/React.createElement("button", {
+  }, [["calc", "🧮", "薬剤登録・希釈計算"], ["work", "🚁", "作業予定・進捗確認"], ["map", "🗺", "圃場登録・圃場一覧"], ["records", "📖", "防除記録"], ["settings", "⚙", "設定"]].map(t =>/*#__PURE__*/React.createElement("button", {
     key: t[0],
     onClick: () => setTab(t[0]),
     style: {
       ...S.tabBtn,
       ...(tab === t[0] ? S.tabBtnActive : {})
     }
-  }, /*#__PURE__*/React.createElement("span", {
-    style: {
-      fontSize: 20
-    }
-  }, t[1]), /*#__PURE__*/React.createElement("span", {
+  }, /*#__PURE__*/React.createElement(TabIcon, {
+    name: t[0]
+  }), /*#__PURE__*/React.createElement("span", {
     // 1行で出す。スマホ幅だと1タブ 90px 前後しかないので、
     // 8文字が入るように字を小さくしてある。
     style: {
@@ -3936,7 +3911,8 @@ function App() {
       // 8文字を入れるには字を画面幅に合わせて縮める必要がある。
       // 上限は 13px。1タブの幅は180pxで止めてあるので、
       // タブレットやノートPCではこの大きさがちょうど収まる。
-      fontSize: "clamp(8px, 2.55vw, 13px)",
+      // v9.48: タブが5つになったので 2.55vw → 2.05vw。375pxで1タブ75px・8文字=62px
+      fontSize: "clamp(8px, 2.05vw, 13px)",
       fontWeight: 700,
       lineHeight: 1.3,
       whiteSpace: "nowrap",
@@ -3971,7 +3947,7 @@ function CalcTab(p) {
   return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     style: S.segWrap,
     className: "no-print"
-  }, [["calc", "🧮 調合電卓"], ["chem", "🧪 薬剤・プリセット"]].map(v => /*#__PURE__*/React.createElement("button", {
+  }, [["calc", "調合電卓"], ["chem", "薬剤・プリセット"]].map(v => /*#__PURE__*/React.createElement("button", {
     key: v[0],
     onClick: () => chooseView(v[0]),
     style: {
@@ -4684,7 +4660,7 @@ function WorkTab(p) {
     flash: p.flash,
     onCancel: () => setAgriOpen(false)
   }),
-  // 作業タブの中の切替。「📋 本日の予定」＝集計・準備・送信、「🗺 作業圃場」＝地図を全画面。
+  // 作業タブの中の切替。「本日の予定」＝集計・準備・送信、「作業圃場」＝地図を全画面。
   // 作業圃場を押すと地図が最初から全画面で開き、地図わきの ✕ でここに戻る。
   /*#__PURE__*/React.createElement("div", {
     style: {
@@ -4707,7 +4683,7 @@ function WorkTab(p) {
       fontSize: 15,
       cursor: "pointer"
     }
-  }, k === "plan" ? "📋 本日の予定" : "🗺 作業圃場"))),
+  }, k === "plan" ? "本日の予定" : "作業圃場"))),
   // v8.56: 画面下に固定していた「▶ 次の圃場／🚁 実績入力」の帯を外した。
   // 同じ内容が上の「順送りナビ」と各行の実績入力ボタンにあり、常に画面を
   // 塞ぐぶんだけ地図と一覧が狭くなっていた。
@@ -4811,7 +4787,7 @@ function WorkTab(p) {
   // v8.73: 一覧でも地図でも同じものを出す。投下量と薬剤はその日に
   // 1度決めるだけなので、畳んでおけば地図を狭めない。
   // 以前は一覧側にだけあり、投下量を入れるためだけに地図を閉じていた。
-  collapsibleHead("🌾 本日の作業圃場登録", prepOpen, () => setPrepOpen(!prepOpen)), prepOpen && /*#__PURE__*/React.createElement(React.Fragment, null,
+  collapsibleHead("本日の作業圃場登録", prepOpen, () => setPrepOpen(!prepOpen)), prepOpen && /*#__PURE__*/React.createElement(React.Fragment, null,
   // v9.41: 予定共有ボタン。ここで登録した「本日の作業圃場」を他の端末へ配る。
   // 実績送信(散布後)とは別のボタンにして、作業前後で押すものを分ける。
   dayList.length > 0 && /*#__PURE__*/React.createElement("div", {
@@ -5292,7 +5268,7 @@ function WorkTab(p) {
     }
   }, p.syncing ? "送信中…" : !p.gasUrl ? "☁ 送信先が未設定です" : resultPending === 0 ? "☁ 送信する実績はありません" : "☁ 実績を送信(未送信 " + resultPending + "件)"), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "散布し終えた圃場の実績を送ります。これを受けたスプレッドシート側が「作業」と「防除記録」(台帳)の両方に書きます。予定の共有は「🌾 本日の作業圃場登録」の中のボタンから。電波のある場所で押してください。送信済みは二重登録されません。")), /*#__PURE__*/React.createElement("section", {
+  }, "散布し終えた圃場の実績を送ります。これを受けたスプレッドシート側が「作業」と「防除記録」(台帳)の両方に書きます。予定の共有は「本日の作業圃場登録」の中のボタンから。電波のある場所で押してください。送信済みは二重登録されません。")), /*#__PURE__*/React.createElement("section", {
     style: S.card,
     id: "print-area"
   }, /*#__PURE__*/React.createElement("div", {
@@ -5409,6 +5385,364 @@ function WorkTab(p) {
   // v9.30: 作業リストの一覧表示をやめたので、それを畳んでいた Fragment も消した
 }
 
+// ═══════════════════ 防除記録タブ(v9.48) ═══════════════════
+// 散布済の記録を、期間・圃場・薬剤で絞り込んで見る。
+// 圃場を1つ選ぶと、その圃場の散布履歴と薬剤ごとの使用回数(上限つき)が見える。
+// 絞り込んだ結果をそのまま CSV と印刷に出す。
+// データは端末内の作業(共有で受け取った他端末の記録を含む)なので、圏外でも見られる。
+const RECORD_PAGE = 100; // 一度に描く件数。シーズン全部を一気に描くと重い
+function RecordsTab(p) {
+  const [period, setPeriod] = useState("season");
+  const [from, setFrom] = useState("");
+  const [to, setTo] = useState("");
+  const [field, setField] = useState("");
+  const [chem, setChem] = useState("");
+  const [shown, setShown] = useState(RECORD_PAGE);
+  const range = period === "season" ? {
+    from: p.seasonStart || "",
+    to: ""
+  } : period === "month" ? {
+    from: today().slice(0, 8) + "01",
+    to: ""
+  } : period === "custom" ? {
+    from,
+    to
+  } : {
+    from: "",
+    to: ""
+  };
+  // 圃場の選択肢は、散布済の記録がある圃場だけ
+  const fieldOptions = React.useMemo(() => {
+    const m = new Map();
+    p.works.forEach(w => {
+      if (!w.reported) return;
+      const f = p.resolveWork(w);
+      const k = recordFieldKey(w, f);
+      if (!m.has(k)) m.set(k, f.name || "(名前なし)");
+    });
+    return Array.from(m.entries()).sort((a, b) => a[1].localeCompare(b[1], "ja"));
+  }, [p.works, p.fields]);
+  const list = React.useMemo(() => filterRecords(p.works, p.resolveWork, {
+    from: range.from,
+    to: range.to,
+    field,
+    chem
+  }), [p.works, p.fields, range.from, range.to, field, chem]);
+  const sum = React.useMemo(() => summarizeRecords(list, p.resolveWork), [list]);
+  // 条件が変わったら先頭から描き直す
+  useEffect(() => setShown(RECORD_PAGE), [range.from, range.to, field, chem]);
+  const fieldName = field ? (fieldOptions.find(o => o[0] === field) || [])[1] || "" : "";
+  const limitOf = name => {
+    const m = (p.chemMaster || []).find(x => normalizeChemName(x.name) === name);
+    return m && parseFloat(m.maxUse) > 0 ? parseFloat(m.maxUse) : CHEM_LIMIT_DEFAULT;
+  };
+  const periodLabel = period === "season" ? "今シーズン(" + (p.seasonStart || "—") + "〜)" : period === "month" ? "今月" : period === "custom" ? (from || "最初") + " 〜 " + (to || "今日") : "全期間";
+  const condText = [periodLabel, fieldName && "圃場: " + fieldName, chem.trim() && "薬剤: " + chem.trim()].filter(Boolean).join(" ／ ");
+  const exportCSV = () => {
+    if (!list.length) return;
+    downloadText(worksToCSV(list.slice().reverse(), p.resolveWork), "防除記録_" + today() + ".csv");
+    p.flash && p.flash("CSVを出力しました(" + list.length + "件)");
+  };
+  const inputStyle = {
+    width: "100%",
+    padding: "10px 12px",
+    border: "1.5px solid #D8E0D2",
+    borderRadius: 9,
+    background: "#FAFBF8",
+    color: "#1C2B21",
+    boxSizing: "border-box"
+  };
+  const label = t => /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 13,
+      fontWeight: 700,
+      color: "#66756a",
+      margin: "12px 0 6px"
+    }
+  }, t);
+  return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("section", {
+    style: S.card,
+    className: "no-print"
+  }, /*#__PURE__*/React.createElement("div", {
+    style: S.cardLabel
+  }, "絞り込み"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      ...S.segWrap,
+      marginBottom: 0
+    }
+  }, [["season", "今シーズン"], ["month", "今月"], ["all", "全期間"], ["custom", "期間指定"]].map(o => /*#__PURE__*/React.createElement("button", {
+    key: o[0],
+    onClick: () => setPeriod(o[0]),
+    style: {
+      ...S.seg,
+      fontSize: 14,
+      padding: "10px 0",
+      ...(period === o[0] ? S.segOn : {})
+    }
+  }, o[1]))), period === "custom" && /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 8,
+      marginTop: 10
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    value: from,
+    onChange: e => setFrom(e.target.value),
+    style: {
+      ...S.dateInput,
+      fontSize: 16
+    },
+    className: "num",
+    "aria-label": "開始日"
+  }), /*#__PURE__*/React.createElement("span", null, "〜"), /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    value: to,
+    onChange: e => setTo(e.target.value),
+    style: {
+      ...S.dateInput,
+      fontSize: 16
+    },
+    className: "num",
+    "aria-label": "終了日"
+  })), label("圃場"), /*#__PURE__*/React.createElement("select", {
+    value: field,
+    onChange: e => setField(e.target.value),
+    style: inputStyle
+  }, /*#__PURE__*/React.createElement("option", {
+    value: ""
+  }, "すべての圃場"), fieldOptions.map(o => /*#__PURE__*/React.createElement("option", {
+    key: o[0],
+    value: o[0]
+  }, o[1]))), label("薬剤名で探す"), /*#__PURE__*/React.createElement("input", {
+    type: "search",
+    value: chem,
+    onChange: e => setChem(e.target.value),
+    placeholder: "例: スタークル",
+    style: inputStyle
+  }), (field || chem || period !== "season") && /*#__PURE__*/React.createElement("button", {
+    onClick: () => {
+      setPeriod("season");
+      setField("");
+      setChem("");
+    },
+    style: {
+      ...S.smallSecondary,
+      marginTop: 12
+    }
+  }, "条件をもとに戻す")), /*#__PURE__*/React.createElement("section", {
+    style: S.card
+  }, /*#__PURE__*/React.createElement("div", {
+    style: S.cardLabel
+  }, field ? fieldName + " の散布履歴" : "合計"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      ...S.cardLabel,
+      display: "none"
+    },
+    className: "print-only"
+  }, "防除記録 ", condText), /*#__PURE__*/React.createElement("div", {
+    style: S.totalsBar,
+    className: "num"
+  }, [[sum.count, "件", "散布回数"], [sum.fieldCount, "圃場", "圃場数"], [dispArea(sum.areaA, p.areaUnitKey), areaSuffix(p.areaUnitKey), "合計面積"], [dispVol(sum.sprayL, p.volUnitKey), volSuffix(p.volUnitKey), "散布量"]].map((t, i) => /*#__PURE__*/React.createElement("div", {
+    key: i,
+    style: S.totalsItem
+  }, /*#__PURE__*/React.createElement("div", {
+    style: S.totalsNum
+  }, t[0], /*#__PURE__*/React.createElement("small", {
+    style: S.totalsUnit
+  }, " ", t[1])), /*#__PURE__*/React.createElement("div", {
+    style: S.totalsLabel
+  }, t[2])))), sum.chems.length > 0 && /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 14
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 13,
+      fontWeight: 700,
+      color: "#66756a",
+      marginBottom: 4
+    }
+  }, field ? "薬剤ごとの使用回数と使用量" : "薬剤ごとの使用量"), sum.chems.map(c => {
+    // 使用回数の上限は1圃場あたりの決まりなので、圃場を選んだときだけ並べる
+    const limit = field ? limitOf(c.name) : 0;
+    const over = field && c.count >= limit;
+    return /*#__PURE__*/React.createElement("div", {
+      key: c.name + "@" + c.unit,
+      style: {
+        display: "flex",
+        alignItems: "baseline",
+        gap: 8,
+        padding: "7px 0",
+        borderTop: "1px solid #EEF2EA",
+        fontSize: 15
+      },
+      className: "num"
+    }, /*#__PURE__*/React.createElement("span", {
+      style: {
+        flex: 1,
+        minWidth: 0,
+        fontWeight: 700,
+        color: "#1C2B21",
+        overflowWrap: "anywhere"
+      }
+    }, c.name), /*#__PURE__*/React.createElement("span", {
+      style: {
+        color: over ? "#C74E36" : "#66756a",
+        fontWeight: over ? 800 : 600,
+        whiteSpace: "nowrap"
+      }
+    }, c.count, "回", field ? " / 上限" + limit + "回" : ""), /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontWeight: 700,
+        whiteSpace: "nowrap",
+        minWidth: 76,
+        textAlign: "right"
+      }
+    }, fmtChemAmount(c.amount, c.unit)));
+  }), field && period !== "season" && /*#__PURE__*/React.createElement("p", {
+    style: {
+      ...S.memoLine,
+      marginTop: 8
+    },
+    className: "no-print"
+  }, "※ 使用回数の上限は作期ごとの決まりです。上限と比べるときは「今シーズン」で見てください。"))), /*#__PURE__*/React.createElement("section", {
+    style: S.card
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "space-between",
+      flexWrap: "wrap",
+      gap: 8
+    },
+    className: "no-print"
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      ...S.cardLabel,
+      marginBottom: 0
+    }
+  }, "記録 ", list.length, "件"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 8
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    onClick: exportCSV,
+    disabled: !list.length,
+    style: {
+      ...S.smallPrimary,
+      opacity: list.length ? 1 : 0.4
+    }
+  }, "CSV"), /*#__PURE__*/React.createElement("button", {
+    onClick: () => {
+      // 印刷では全件を出す。画面の「もっと見る」で止まっている分も含める
+      setShown(list.length);
+      setTimeout(() => window.print(), 50);
+    },
+    disabled: !list.length,
+    style: {
+      ...S.smallSecondary,
+      opacity: list.length ? 1 : 0.4
+    }
+  }, "印刷"))), list.length === 0 && /*#__PURE__*/React.createElement("p", {
+    style: S.empty
+  }, p.works.some(w => w.reported) ? "この条件に合う記録はありません。" : "散布済の記録はまだありません。作業タブで「散布済」にすると、ここに並びます。"), list.slice(0, shown).map(w => {
+    const f = p.resolveWork(w);
+    const L = sprayVolumeL(w);
+    const by = workBy(w, p.recorder);
+    return /*#__PURE__*/React.createElement("div", {
+      key: w.id,
+      style: S.record
+    }, /*#__PURE__*/React.createElement("div", {
+      style: S.recordHead
+    }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("span", {
+      style: S.recordDate,
+      className: "num"
+    }, w.workDate || w.reportDate), /*#__PURE__*/React.createElement("button", {
+      // 圃場名を押すと、その圃場の履歴に絞り込む
+      onClick: () => setField(recordFieldKey(w, f)),
+      style: {
+        ...S.recordField,
+        marginLeft: 8,
+        border: "none",
+        background: "transparent",
+        padding: 0,
+        cursor: "pointer",
+        textDecoration: field ? "none" : "underline dotted",
+        textAlign: "left"
+      },
+      title: "この圃場の履歴を見る"
+    }, f.name, f.crop ? "(" + f.crop + ")" : "")), by && /*#__PURE__*/React.createElement("span", {
+      style: S.tdSub
+    }, by)), /*#__PURE__*/React.createElement("div", {
+      style: S.recordBody
+    }, /*#__PURE__*/React.createElement("div", {
+      style: S.recordTotal,
+      className: "num"
+    }, "散布 ", /*#__PURE__*/React.createElement("strong", null, dispVol(L, p.volUnitKey), " ", volSuffix(p.volUnitKey)), w.reportAreaA || f.areaA ? " ／ " + dispArea(w.reportAreaA || f.areaA, p.areaUnitKey) + " " + areaSuffix(p.areaUnitKey) : ""), (w.chems || []).map((c, i) => {
+      const ratio = parseFloat(c.ratio);
+      const unit = agriAmountUnit(c.form);
+      const amountL = ratio > 0 ? L / ratio : 0;
+      return /*#__PURE__*/React.createElement("div", {
+        key: i,
+        style: S.recordChem,
+        className: "num"
+      }, /*#__PURE__*/React.createElement("span", {
+        style: {
+          ...S.dot,
+          background: SWATCHES[i % SWATCHES.length]
+        }
+      }), c.name, /*#__PURE__*/React.createElement("span", {
+        style: S.tdSub
+      }, formLabel(c.form), c.ratio ? "・" + c.ratio + "倍" : ""), /*#__PURE__*/React.createElement("span", {
+        style: {
+          marginLeft: "auto",
+          fontWeight: 700
+        }
+      }, ratio > 0 ? fmtChemAmount(unit === "kg" ? amountL : amountL * 1000, unit) : "—"));
+    }), (w.reportMemo || w.memo) && /*#__PURE__*/React.createElement("div", {
+      style: S.memoLine
+    }, "備考:", w.reportMemo || w.memo)));
+  }), list.length > shown && /*#__PURE__*/React.createElement("button", {
+    onClick: () => setShown(shown + RECORD_PAGE),
+    style: {
+      ...S.smallSecondary,
+      width: "100%",
+      marginTop: 10
+    },
+    className: "no-print"
+  }, "もっと見る(残り ", list.length - shown, "件)")));
+}
+
+// ── 下のタブの印(v9.48) ──
+// 絵文字は端末ごとに絵柄も色も違い、5つ並べると画面の中で一番うるさい部分になっていた。
+// 線1本で描いた印にして、色は文字と同じ(選んでいるタブだけ緑)にする。
+const TAB_ICON_PATHS = {
+  calc: ["M9 3h6", "M10 3v6l-5.6 9.6A1.6 1.6 0 0 0 5.8 21h12.4a1.6 1.6 0 0 0 1.4-2.4L14 9V3", "M7.2 15h9.6"],
+  work: ["M8 4H6.5A1.5 1.5 0 0 0 5 5.5v14A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5v-14A1.5 1.5 0 0 0 17.5 4H16", "M9 3h6v3H9z", "M9 13.5l2 2 4-4.5"],
+  map: ["M3 6.5l6-2.5 6 2.5 6-2.5v13.5l-6 2.5-6-2.5-6 2.5z", "M9 4v13.5", "M15 6.5V20"],
+  records: ["M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z", "M5 19.5A1.5 1.5 0 0 0 6.5 21H19v-3", "M9 7.5h6", "M9 11h4"],
+  settings: ["M4 7h9", "M17 7h3", "M4 17h3", "M11 17h9", "M15 5v4", "M9 15v4"]
+};
+const TabIcon = ({
+  name
+}) => /*#__PURE__*/React.createElement("svg", {
+  width: 22,
+  height: 22,
+  viewBox: "0 0 24 24",
+  fill: "none",
+  stroke: "currentColor",
+  strokeWidth: 1.8,
+  strokeLinecap: "round",
+  strokeLinejoin: "round",
+  "aria-hidden": true
+}, (TAB_ICON_PATHS[name] || []).map((d, i) => /*#__PURE__*/React.createElement("path", {
+  key: i,
+  d: d
+})));
+
 // ═══════════════════ 作業の進捗バー ═══════════════════
 // 現場で一番知りたい「あと何枚か」を常に見せる。残りの面積・薬液量も添える
 function WorkProgress(p) {
@@ -5467,7 +5801,7 @@ function ChemPickModal(p) {
     style: S.cardLabel
   }, "薬剤を追加"), p.chemMaster.length === 0 ? /*#__PURE__*/React.createElement("p", {
     style: S.empty
-  }, "まだ薬剤が登録されていません。", /*#__PURE__*/React.createElement("br", null), "上の「🧪 薬剤・プリセット」で登録するか、下の「手入力で追加」からどうぞ。") : /*#__PURE__*/React.createElement(React.Fragment, null, p.chemMaster.length > 4 && /*#__PURE__*/React.createElement("input", {
+  }, "まだ薬剤が登録されていません。", /*#__PURE__*/React.createElement("br", null), "上の「薬剤・プリセット」で登録するか、下の「手入力で追加」からどうぞ。") : /*#__PURE__*/React.createElement(React.Fragment, null, p.chemMaster.length > 4 && /*#__PURE__*/React.createElement("input", {
     value: q,
     placeholder: "🔍 薬剤名・種類で検索",
     onChange: e => setQ(e.target.value),
@@ -5666,6 +6000,106 @@ const plannedLFromArea = (areaA, ratePer10a) => {
 
 // その圃場の散布液量(L)。実績があれば実散布量、まだなら調合上の予定量を使う。
 const sprayVolumeL = work => work.reported && parseFloat(work.sprayedL) > 0 ? parseFloat(work.sprayedL) : parseFloat(work.totalL) > 0 ? parseFloat(work.totalL) : parseFloat(work.plannedL) || 0;
+
+// ── 防除記録タブの絞り込みと集計(v9.48) ──
+// 対象は「散布済」の作業だけ。日付は散布した日(workDate)で見る。
+// reportDate は実績を入力した日なので、後日まとめて入れると期間を取り違える
+// (chemWarnings の作期判定と同じ理由)。
+// 他の端末の記録も、共有で受け取っていればここに入る。
+const recordFieldKey = (w, f) => w.fieldId != null ? "id:" + w.fieldId : "name:" + (f && f.name || "");
+function filterRecords(works, resolveWork, opt) {
+  const o = opt || {};
+  const q = normalizeChemName(o.chem || "").toLowerCase();
+  return (works || []).filter(w => {
+    if (!w || !w.reported) return false;
+    const d = String(w.workDate || w.reportDate || "");
+    if (o.from && d < o.from) return false;
+    if (o.to && d > o.to) return false;
+    if (o.field && recordFieldKey(w, resolveWork(w)) !== o.field) return false;
+    if (q && !(w.chems || []).some(c => normalizeChemName(c.name).toLowerCase().includes(q))) return false;
+    return true;
+  }).sort((a, b) => {
+    const da = String(a.workDate || a.reportDate || ""),
+      db = String(b.workDate || b.reportDate || "");
+    return da < db ? 1 : da > db ? -1 : 0;
+  });
+}
+// 絞り込んだ記録の合計。薬剤の使用量は AgriNote 転記(buildAgriGroups)と同じく
+// 「散布液量 ÷ 希釈倍数」で出す。調合した量ではなく実際に撒いた量に対する薬量。
+// 単位は剤型で分ける(固形剤は kg、液剤は mL)。同じ名前でも単位が違えば別の行にする。
+function summarizeRecords(list, resolveWork) {
+  const fieldSet = new Set();
+  let areaA = 0,
+    sprayL = 0;
+  const chems = new Map();
+  (list || []).forEach(w => {
+    const f = resolveWork(w);
+    fieldSet.add(recordFieldKey(w, f));
+    areaA += parseFloat(w.reportAreaA || f.areaA) || 0;
+    const L = sprayVolumeL(w);
+    sprayL += L;
+    (w.chems || []).forEach(c => {
+      const name = normalizeChemName(c.name);
+      if (!name) return;
+      const unit = agriAmountUnit(c.form);
+      const key = name + "@" + unit;
+      const ratio = parseFloat(c.ratio);
+      const amountL = ratio > 0 ? L / ratio : 0;
+      const hit = chems.get(key) || {
+        name,
+        unit,
+        count: 0,
+        amount: 0
+      };
+      hit.count += 1;
+      hit.amount += unit === "kg" ? amountL : amountL * 1000;
+      chems.set(key, hit);
+    });
+  });
+  return {
+    count: (list || []).length,
+    fieldCount: fieldSet.size,
+    areaA,
+    sprayL,
+    chems: Array.from(chems.values()).sort((a, b) => b.count - a.count || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  };
+}
+// 薬量の表示。液剤は 1000mL 以上を L に、固形剤は kg のまま出す
+const fmtChemAmount = (amount, unit) => unit === "kg" ? fmt(amount, 2) + " kg" : amount >= 1000 ? fmt(amount / 1000, 2) + " L" : fmt(Math.round(amount), 0) + " mL";
+
+// 散布記録の CSV。作業タブの「CSV」と防除記録タブの書き出しで同じ形にする。
+// 圃場名や備考にカンマ・改行・引用符が入っても列がずれないよう、CSV の
+// 決まりどおり二重引用符で囲む。先頭が「=」「+」などだと Excel が数式として
+// 計算してしまうので、アポストロフィを前置して文字列にする。
+function worksToCSV(works, resolveWork) {
+  const plain = (n, d = 2) => isFinite(n) && n !== "" ? stripTrailingZeros(Number(n).toFixed(d)) : "";
+  const csvCell = v => {
+    let t = v === null || v === undefined ? "" : String(v);
+    if (/^[=+\-@\t\r\n]/.test(t)) t = "'" + t;
+    return /["\r\n,]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+  };
+  const head = "散布日,圃場,作物,面積(a),薬剤数,薬剤内容,総量(L),水量(L),実散布量(L),フライト数,フライト内訳,状態,報告日,備考\n";
+  const body = (works || []).map(w => {
+    const f = resolveWork(w);
+    const chems = w.chems || []; // 移行データや共有データには薬剤欄が無いことがある
+    // 固形剤は g(v8.84)。提出する記録なので画面と表記を揃える
+    const chemsStr = chems.map(c => c.name + "(" + useLabel(c.use) + "・" + formLabel(c.form) + "・" + c.ratio + "倍・" + (isFinite(c.ml) ? Math.round(c.ml) : 0) + (agriAmountUnit(c.form) === "kg" ? "g" : "mL") + ")").join(" / ");
+    const flights = w.flights || [];
+    const flightStr = flights.length > 1 ? flights.map(fl => plain(fl, 1) + "L").join(" + ") : "";
+    return [w.workDate, f.name, f.crop || "", plain(parseFloat(w.reportAreaA || f.areaA), 2), chems.length, chemsStr, plain(w.totalL), plain(w.waterMl / 1000, 3), w.reported ? plain(w.sprayedL) : "", w.reported ? flights.length || 1 : "", flightStr, w.reported ? "散布済" : "調合のみ", w.reportDate || "", w.reportMemo || w.memo || ""].map(csvCell).join(",");
+  }).join("\n");
+  return "\uFEFF" + head + body;
+}
+function downloadText(text, filename) {
+  const blob = new Blob([text], {
+    type: "text/csv;charset=utf-8"
+  });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
 
 // 作業記録を「作業日 × 調合内容」でまとめ、AgriNote の1レコード分に整形する。
 function buildAgriGroups(works, resolveWork) {
@@ -7920,13 +8354,13 @@ function GoogleMapTab(p) {
       ...S.mapSeg,
       ...(listOnly ? {} : S.segOn)
     }
-  }, "🗺 地図"), /*#__PURE__*/React.createElement("button", {
+  }, "地図"), /*#__PURE__*/React.createElement("button", {
     onClick: () => setListOnly(true),
     style: {
       ...S.mapSeg,
       ...(listOnly ? S.segOn : {})
     }
-  }, "📋 圃場一覧")), /*#__PURE__*/React.createElement("div", {
+  }, "圃場一覧")), /*#__PURE__*/React.createElement("div", {
     // 幅の狭い端末では折り返す。375px だと
     // 「✏ 圃場を囲む」が画面の右外(実測 433px)へ出ていた。
     style: {
@@ -8795,13 +9229,13 @@ function LeafletMapTab(p) {
       ...S.mapSeg,
       ...(listOnly ? {} : S.segOn)
     }
-  }, "🗺 地図"), /*#__PURE__*/React.createElement("button", {
+  }, "地図"), /*#__PURE__*/React.createElement("button", {
     onClick: () => setListOnly(true),
     style: {
       ...S.mapSeg,
       ...(listOnly ? S.segOn : {})
     }
-  }, "📋 圃場一覧")), /*#__PURE__*/React.createElement("div", {
+  }, "圃場一覧")), /*#__PURE__*/React.createElement("div", {
     // 幅の狭い端末では折り返す。375px だと
     // 「✏ 圃場を囲む」が画面の右外(実測 433px)へ出ていた。
     style: {
@@ -9075,15 +9509,21 @@ function collapsibleHead(title, isOpen, onClick) {
       textAlign: "left"
     }
   }, /*#__PURE__*/React.createElement("span", {
-    style: S.cardLabel
+    // 閉じているときに cardLabel の下余白が残り、文字が上に寄っていた(v9.48)
+    style: {
+      ...S.cardLabel,
+      marginBottom: 0
+    }
   }, title), /*#__PURE__*/React.createElement("span", {
     style: {
-      fontSize: 14,
-      color: "#8a978e",
+      fontSize: 13,
+      color: "#7A877E",
       flexShrink: 0,
-      marginLeft: 8
-    }
-  }, isOpen ? "▲" : "▼"));
+      marginLeft: 8,
+      transform: isOpen ? "rotate(180deg)" : "none"
+    },
+    "aria-hidden": true
+  }, "▾"));
 }
 // ── 進捗地図の照合の結果を出す(v9.03・提案A の下ごしらえ) ──
 //
@@ -9215,7 +9655,10 @@ function SettingsTab(p) {
   }, t);
   // 農薬データの取り込み状態。例:「6,275件・2026-08-23 取り込み」
   const chemDbStatus = p.chemDbInfo ? Number(p.chemDbInfo.count || 0).toLocaleString() + "件・" + String(p.chemDbInfo.savedAt || "").slice(0, 10) + " 取り込み" : "未取り込み";
-  return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("section", {
+  // v9.48: 見出しだけの箱が11枚並んでいたので、罫線でつないだ1つの一覧にする
+  return /*#__PURE__*/React.createElement("div", {
+    className: "settings-list"
+  }, /*#__PURE__*/React.createElement("section", {
     style: S.card
   }, collapsibleHead("表示単位", openSec.unit, () => toggleSec("unit")), openSec.unit && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("label", {
     style: {
@@ -9735,7 +10178,7 @@ function SettingsTab(p) {
     className: "num"
   })), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "この日以降の散布実績だけを農薬の使用回数として数えます。作期が変わったらこの日付を更新すると、カウントが0からやり直しになります(過去の記録は消えません)。使用回数の上限は薬剤ごとに「🧮薬剤登録・希釈計算」タブの「🧪 薬剤・プリセット」で登録できます。登録していない薬剤は既定の", CHEM_LIMIT_DEFAULT, "回で警告します。"))), /*#__PURE__*/React.createElement("section", {
+  }, "この日以降の散布実績だけを農薬の使用回数として数えます。作期が変わったらこの日付を更新すると、カウントが0からやり直しになります(過去の記録は消えません)。使用回数の上限は薬剤ごとに「🧮薬剤登録・希釈計算」タブの「薬剤・プリセット」で登録できます。登録していない薬剤は既定の", CHEM_LIMIT_DEFAULT, "回で警告します。"))), /*#__PURE__*/React.createElement("section", {
     style: S.card
   }, collapsibleHead("アプリの更新", openSec.update, () => toggleSec("update")), openSec.update && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     style: S.updateNow
@@ -9763,22 +10206,22 @@ function SettingsTab(p) {
     style: S.card
   }, collapsibleHead("使い方ガイド", openSec.guide, () => toggleSec("guide")), openSec.guide && [{
     title: "🧮 薬剤登録・希釈計算タブ(起動画面。以下「調合タブ」)",
-    desc: "アプリを開いたときの最初の画面です。希釈倍率と総量(または面積×10a散布量)から各薬剤の必要量・水量を自動計算します。薬剤欄の📋ボタン、または「📋 登録薬剤から追加」で、「🧪 薬剤・プリセット」に登録した薬剤を名前・種類・剤型・希釈倍率ごと呼び出せます(呼び出した後で倍率だけ変えることもできます)。このタブはタンク1杯分を計算するための電卓です。その日に使う薬剤は作業タブの「この日に使用した薬剤」に入力します(圃場ごとに当てる操作はありません)。農薬の使用回数が上限に近づくと、画面上部のタイトル直下に警告帯が常時表示されます。上限は薬剤ごとに調合タブの「🧪 薬剤・プリセット」で登録でき、未登録の薬剤は既定3回です。設定タブの「農薬の使用回数」で作期の開始日を設定すると、その日以降の実績だけを数えます(作期が変わったら日付を更新するとカウントがやり直しになります)。"
+    desc: "アプリを開いたときの最初の画面です。希釈倍率と総量(または面積×10a散布量)から各薬剤の必要量・水量を自動計算します。薬剤欄の📋ボタン、または「📋 登録薬剤から追加」で、「薬剤・プリセット」に登録した薬剤を名前・種類・剤型・希釈倍率ごと呼び出せます(呼び出した後で倍率だけ変えることもできます)。このタブはタンク1杯分を計算するための電卓です。その日に使う薬剤は作業タブの「この日に使用した薬剤」に入力します(圃場ごとに当てる操作はありません)。農薬の使用回数が上限に近づくと、画面上部のタイトル直下に警告帯が常時表示されます。上限は薬剤ごとに調合タブの「薬剤・プリセット」で登録でき、未登録の薬剤は既定3回です。設定タブの「農薬の使用回数」で作期の開始日を設定すると、その日以降の実績だけを数えます(作期が変わったら日付を更新するとカウントがやり直しになります)。"
   }, {
     title: "🚁 作業予定・進捗確認タブ(以下「作業タブ」)",
-    desc: "その日に回る圃場を登録し、地図を見ながら実績を入力して送信します。圃場の追加は「🌾 本日の作業圃場登録」にまとまっています。登録済みの圃場が出るので、タップした順に1つずつ追加できます(圃場が多いときは検索欄で絞り込めます)。上の地区のボタンで絞り込むと「＋ 「〇〇地区」の◯圃場をまとめて追加」が出て、その地区を一括で投入できます。予定薬液量は圃場マスタには保存されず、その日「本日の散布投下量(L/10a)」を入力して「面積から一括計算」を押したときだけ計算されます(投下量が未入力の圃場があると注意バナーが出ます)。計算式は圃場ごとに「面積÷10×投下量」で、調合タブの「面積から計算」とまったく同じ式・同じ端数処理(0.01L単位)です。「この日に使用した薬剤」に、その日使う薬剤名と希釈倍率を入力します。希釈倍率は散布水量(L/10a)によって変わるため、その日の値をここで入力する形にしています。薬剤名は登録済みマスタから「📋 登録薬剤から追加」で選べ、よく使う組み合わせは「⭐プリセット」「↩前回と同じ薬液」から読み込めます。現場の操作は進捗地図で行います。圃場をタップすると吹き出しが開き、そこから「🚗 この圃場へナビ」「✓ 散布済にする」「🚁 実績入力」「本日の作業から外す」ができます。まだ撒いていない圃場には「予定散布量 ◯L」が出るので、積んで行く量が地図だけで分かります(v9.26)。実績を入れた圃場は「実散布量 ◯L(予定 ◯L)」に変わります。実績入力では散布量だけを入れます。散布面積は圃場に登録された面積が自動で記録されるので、面積を直したいときは圃場一覧の「編集」から直してください。進捗地図の「🏷 札あり／🏷 札なし」で、圃場名と面積の札を消せます(全画面でも地図の右わきの🏷で切り替えられます)。札は45秒ごとの描き直しのたびに作り直され、圃場が多いとそこで画面が止まります。動きが重いと感じたら消してください。進捗地図は直近3日を見ます。今日の作業に入っていない圃場でも、直近3日のうちに散布し終えていれば「前日までに済」(青)で出るので、済んだ場所へまた向かわずに済みます。まだ済んでいない圃場は「↩ 直近3日のやり残し ◯圃場を引き継ぐ」でその日のリストに入れられます(圃場だけが入り、薬剤と投下量はその日の値を入れ直してください)。前の日の記録はそのまま残ります。現在地は常に青い丸で出ます(まわりの薄い円は測位の精度です)。出ていないときは「📍 位置情報を使う」を押してください。地図が現在地を追いかけて動くことはなく、「📍 現在地」を押したときだけ寄ります。位置情報は地図に出すためだけに使い、スプレッドシートにも他の端末にも送信しません。進捗地図を閉じると測位も止まります。「☁ 進捗を送信」で送信します。防除記録(台帳)に載るのは実績を入れた圃場だけで、予定と調合は共有されますが台帳には書きません(v9.28)。下部の「記録」欄は一覧表示をせず、アグリノート転記・CSV出力・印刷に使います。※ v9.30 で作業リストの一覧表示をやめました。並べ替え・タンク補給の区切り・順送りナビ・まとめ散布も一緒に外しています。圃場の登録と実績の入力は、上の「本日の作業圃場登録」と進捗地図で行ってください。"
+    desc: "その日に回る圃場を登録し、地図を見ながら実績を入力して送信します。圃場の追加は「本日の作業圃場登録」にまとまっています。登録済みの圃場が出るので、タップした順に1つずつ追加できます(圃場が多いときは検索欄で絞り込めます)。上の地区のボタンで絞り込むと「＋ 「〇〇地区」の◯圃場をまとめて追加」が出て、その地区を一括で投入できます。予定薬液量は圃場マスタには保存されず、その日「本日の散布投下量(L/10a)」を入力して「面積から一括計算」を押したときだけ計算されます(投下量が未入力の圃場があると注意バナーが出ます)。計算式は圃場ごとに「面積÷10×投下量」で、調合タブの「面積から計算」とまったく同じ式・同じ端数処理(0.01L単位)です。「この日に使用した薬剤」に、その日使う薬剤名と希釈倍率を入力します。希釈倍率は散布水量(L/10a)によって変わるため、その日の値をここで入力する形にしています。薬剤名は登録済みマスタから「📋 登録薬剤から追加」で選べ、よく使う組み合わせは「⭐プリセット」「↩前回と同じ薬液」から読み込めます。現場の操作は進捗地図で行います。圃場をタップすると吹き出しが開き、そこから「🚗 この圃場へナビ」「✓ 散布済にする」「🚁 実績入力」「本日の作業から外す」ができます。まだ撒いていない圃場には「予定散布量 ◯L」が出るので、積んで行く量が地図だけで分かります(v9.26)。実績を入れた圃場は「実散布量 ◯L(予定 ◯L)」に変わります。実績入力では散布量だけを入れます。散布面積は圃場に登録された面積が自動で記録されるので、面積を直したいときは圃場一覧の「編集」から直してください。進捗地図の「🏷 札あり／🏷 札なし」で、圃場名と面積の札を消せます(全画面でも地図の右わきの🏷で切り替えられます)。札は45秒ごとの描き直しのたびに作り直され、圃場が多いとそこで画面が止まります。動きが重いと感じたら消してください。進捗地図は直近3日を見ます。今日の作業に入っていない圃場でも、直近3日のうちに散布し終えていれば「前日までに済」(青)で出るので、済んだ場所へまた向かわずに済みます。まだ済んでいない圃場は「↩ 直近3日のやり残し ◯圃場を引き継ぐ」でその日のリストに入れられます(圃場だけが入り、薬剤と投下量はその日の値を入れ直してください)。前の日の記録はそのまま残ります。現在地は常に青い丸で出ます(まわりの薄い円は測位の精度です)。出ていないときは「📍 位置情報を使う」を押してください。地図が現在地を追いかけて動くことはなく、「📍 現在地」を押したときだけ寄ります。位置情報は地図に出すためだけに使い、スプレッドシートにも他の端末にも送信しません。進捗地図を閉じると測位も止まります。「☁ 進捗を送信」で送信します。防除記録(台帳)に載るのは実績を入れた圃場だけで、予定と調合は共有されますが台帳には書きません(v9.28)。下部の「記録」欄は一覧表示をせず、アグリノート転記・CSV出力・印刷に使います。※ v9.30 で作業リストの一覧表示をやめました。並べ替え・タンク補給の区切り・順送りナビ・まとめ散布も一緒に外しています。圃場の登録と実績の入力は、上の「本日の作業圃場登録」と進捗地図で行ってください。"
   }, {
     title: "🗺 圃場登録・圃場一覧タブ(以下「地図タブ」)",
     desc: "衛星写真上で圃場を囲んで登録できます。地図エンジンは設定タブで「無料地図(Leaflet)」と「Google マップ」を切り替えられます(既定は無料地図)。どちらで登録した圃場も共通のデータとして扱われ、エンジンを切り替えても圃場は消えません。「✏ 圃場を囲む」を押してから地図をタップすると頂点が打たれ、打った点はドラッグで位置調整できます。作図パネルの「頂点を追加」をOFFにすると、地図をタップしても頂点が増えません。形を整えている最中に地図を触って離れた場所に点ができるのを防げます(登録済みの圃場をタップして編集を始めたときは最初からOFFです)。頂点を消すときは「🗑 頂点を消す」をONにしてから頂点をタップします。ONの間は全部の頂点が✕になり、タップしたものがその場で消えます(ONの間は「頂点を追加」は自動でOFFになります)。頂点と頂点の間に出る小さな丸をドラッグすると、その辺の途中に頂点を足せるので、四角形以外の形も囲めます(触れただけでは増えません。形を確かめたいときに誤って頂点が増えないようにしてあります)。「↩ 1つ戻す」は追加・移動・削除・挿入を1手ずつ戻せます。3点以上打つと面積が自動計算されます。圃場名を入力して「この圃場を登録」で保存すると圃場マスタにも自動登録されます。無料地図では国土地理院の衛星写真と国土地理院の標準地図(道路・地名)を、Googleマップでは衛星写真と道路・地名を同時表示(hybrid)と地図表示を切り替えられます。「📍 現在地」でGPS位置を地図に表示できます。「🔍 住所・地名を入力して地図を移動」に住所や地名を入れると、その場所へ地図がジャンプします(国土地理院の住所検索を使うためAPIキー不要で、無料地図・Googleマップの両方で使えます)。PC・タブレットでは地図がフルワイドで大きく表示されます。「🚗 ナビ」でGoogleマップアプリのナビが起動します。登録済みの圃場は赤い輪郭で表示されます。衛星写真は緑や茶が大半なので、赤が最も輪郭を追いやすいためです。中の作物の様子が見えるよう、塗りは薄く輪郭は濃くしてあります。拡大すると圃場名・作物名・面積の札が出ます。地図は画面の縦幅いっぱいに自動で広がるので、スクロールせずに全体を見られます。「⛶」を押すと見出しやタブバーも隠して完全な全画面になります。全画面で作図していないときは下の帯に「✏ 圃場を囲む」と「✕ 全画面」が出るので、全画面のまま次の圃場を囲めます(登録した圃場をタップすれば、全画面のまま形を直せます)。作図中は右上の「✕ 全画面をやめる」で戻ります。圃場の一覧は上の「📋 一覧」に切り替えると出ます。一覧は地区ごとに折りたためて検索もでき、見出しの「👁 表示中」を押すとその地区を地図から一時的に消せます(端末には保存されないので、アプリを開き直すと元に戻ります)。各行の👁でも1圃場ずつ切り替えられます。Googleマップを使うには設定タブでAPIキーの登録が必要です。"
   }, {
     title: "📋 圃場マスタ・薬剤マスタの置き場所",
-    desc: "v8.61 でデータベースタブは無くなり、中身は2か所に移りました。圃場マスタは地図タブの「📋 圃場一覧」、薬剤マスタは調合タブの「🧪 薬剤・プリセット」です。圃場の新規登録は地図で囲んで行います(地図タブの「✏ 圃場を囲む」)。編集・削除は圃場一覧から行い、作業リストの✎からもその場で直せます。圃場マスタには圃場名・作物名・面積・地区を登録します(予定薬液量はここには持たず、作業タブでその日の投下量から計算します)。「地区」は圃場をまとめるための任意の名前で、一覧の見出し・地図タブの折りたたみ・作業タブの一括追加のすべてに使われます。空欄のままなら「未分類」にまとまります。一覧の「編集」を押すとその場にポップアップが開くので、画面上部まで戻る必要はありません。ここで圃場名や面積を変更すると、作業タブに入っている同じ圃場の表示も同時に更新されます。登録した圃場は作業タブの「圃場を追加」から追加します。回る順番は、追加したあと作業リストで⣿マークをドラッグして並べ替えます(累計薬液量とタンク補給の位置もその並びで計算し直されます)。薬剤マスタは、薬剤名・種類・剤型を登録しておく単純な名前帳です(希釈倍率は散布水量で変わるため持ちません)。登録しておくと、作業タブの「📋 登録薬剤から追加」で名前・種類・剤型をまとめて呼び出せます。「総使用回数の上限」も登録でき、農薬使用回数の警告に使われます(未登録なら既定3回)。作業タブで使った薬剤も自動でここに貯まります。なお、複数の薬剤をまとめた「組み合わせ」は調合タブの「⭐プリセットに保存」で別に登録でき、作業タブの「✎ 薬剤を編集・圃場に適用」で一発適用できます。"
+    desc: "v8.61 でデータベースタブは無くなり、中身は2か所に移りました。圃場マスタは地図タブの「圃場一覧」、薬剤マスタは調合タブの「薬剤・プリセット」です。圃場の新規登録は地図で囲んで行います(地図タブの「✏ 圃場を囲む」)。編集・削除は圃場一覧から行い、作業リストの✎からもその場で直せます。圃場マスタには圃場名・作物名・面積・地区を登録します(予定薬液量はここには持たず、作業タブでその日の投下量から計算します)。「地区」は圃場をまとめるための任意の名前で、一覧の見出し・地図タブの折りたたみ・作業タブの一括追加のすべてに使われます。空欄のままなら「未分類」にまとまります。一覧の「編集」を押すとその場にポップアップが開くので、画面上部まで戻る必要はありません。ここで圃場名や面積を変更すると、作業タブに入っている同じ圃場の表示も同時に更新されます。登録した圃場は作業タブの「圃場を追加」から追加します。回る順番は、追加したあと作業リストで⣿マークをドラッグして並べ替えます(累計薬液量とタンク補給の位置もその並びで計算し直されます)。薬剤マスタは、薬剤名・種類・剤型を登録しておく単純な名前帳です(希釈倍率は散布水量で変わるため持ちません)。登録しておくと、作業タブの「📋 登録薬剤から追加」で名前・種類・剤型をまとめて呼び出せます。「総使用回数の上限」も登録でき、農薬使用回数の警告に使われます(未登録なら既定3回)。作業タブで使った薬剤も自動でここに貯まります。なお、複数の薬剤をまとめた「組み合わせ」は調合タブの「⭐プリセットに保存」で別に登録でき、作業タブの「✎ 薬剤を編集・圃場に適用」で一発適用できます。"
   }, {
     title: "⚙ 設定タブ",
     desc: "面積(a/ha/反/町)と薬量(L/mL/kg/g)の表示単位を切り替えられます。データは常にa・Lで保存され、表示だけ変換されます。作物マスタの管理もここで行います。「散布タンク」では散布車の水タンクの容量を設定でき、作業タブの補給の目印に使われます。送信先URL(GASのウェブアプリURL)は一度設定すれば保存されます。GASを再デプロイするときは「デプロイを管理→編集→新しいバージョン」を使うとURLが変わりません。チームコードを使って複数端末間でデータを共有できます。このガイドとバージョン履歴もここで確認できます。"
   }, {
     title: "📡 送信とバックアップ",
-    desc: "作業の送信は2つに分かれています。作業前は「🌾 本日の作業圃場登録」の中の「☁ 作業予定を共有」で、登録した圃場(予定)を他の端末へ配ります。散布後は地図/一覧の下の「☁ 実績を送信」で、済ませた圃場の実績を送ります。どちらも「作業日で選んでいる日」に限らず、たまっている未送信ぶんをまとめて送ります。台帳(防除記録)には実績の送信を受けたGAS側が直接書き込みます(予定・調合だけの圃場は「作業」シートには載りますが台帳には載りません)。送信は手動です(v9.38以降、自動では送りません)。圏外でも記録は端末に残るので、電波が戻ってからボタンを押してください。設定タブの「📋 作業予定を送り直す」「🚦 実績を送り直す」は同じ送信のやり直し用です。圃場・薬剤は登録・編集・削除した時点で別に自動送信され、設定タブの「🔁 今すぐ同期する」で送り直せます。端末どうしの共有はチームコードで行い、変わったものだけが自動でやりとりされます(設定タブの「☁↑ 端末→共有へ保存」「☁↓ 共有→端末へ読込」は丸ごと上書きする古い方式で、④に畳んであります)。"
+    desc: "作業の送信は2つに分かれています。作業前は「本日の作業圃場登録」の中の「☁ 作業予定を共有」で、登録した圃場(予定)を他の端末へ配ります。散布後は地図/一覧の下の「☁ 実績を送信」で、済ませた圃場の実績を送ります。どちらも「作業日で選んでいる日」に限らず、たまっている未送信ぶんをまとめて送ります。台帳(防除記録)には実績の送信を受けたGAS側が直接書き込みます(予定・調合だけの圃場は「作業」シートには載りますが台帳には載りません)。送信は手動です(v9.38以降、自動では送りません)。圏外でも記録は端末に残るので、電波が戻ってからボタンを押してください。設定タブの「📋 作業予定を送り直す」「🚦 実績を送り直す」は同じ送信のやり直し用です。圃場・薬剤は登録・編集・削除した時点で別に自動送信され、設定タブの「🔁 今すぐ同期する」で送り直せます。端末どうしの共有はチームコードで行い、変わったものだけが自動でやりとりされます(設定タブの「☁↑ 端末→共有へ保存」「☁↓ 共有→端末へ読込」は丸ごと上書きする古い方式で、④に畳んであります)。"
   }].map((item, i) => /*#__PURE__*/React.createElement("div", {
     key: i,
     style: {
@@ -10050,7 +10493,7 @@ function SettingsTab(p) {
   }, {
     ver: "v8.76",
     date: "2026-08",
-    notes: ["🌾 「⚙ 今日の準備」を「🌾 本日の作業圃場登録」に名前を変えました", "🗑 「🗑 この日をすべて外す」を、作業リストの中から「🌾 本日の作業圃場登録」の中へ移しました。登録する場所とやり直す場所が同じになります。一覧を開く必要はありません"]
+    notes: ["🌾 「⚙ 今日の準備」を「本日の作業圃場登録」に名前を変えました", "🗑 「🗑 この日をすべて外す」を、作業リストの中から「本日の作業圃場登録」の中へ移しました。登録する場所とやり直す場所が同じになります。一覧を開く必要はありません"]
   }, {
     ver: "v8.75",
     date: "2026-08",
@@ -10072,7 +10515,7 @@ function SettingsTab(p) {
       "🐞 端末AとBが同じ日に同じ圃場を登録すると、共有後に同じ圃場が2行に増える不具合を直しました。作業のIDを端末ごとの時刻で採番していたためです。「日付＋圃場ID」から決めるようにしたので、どの端末で作っても同じ１行になります(共有をオフにしている間に両方で登録しても同じです)",
       "⚠ それ以前に増えてしまった分は残るので、同じ圃場が2件入っているときは作業一覧に知らせを出します。どちらを残すかは人が決めてください(こちらで自動で消すことはしません)",
       "🚦 進捗地図で圃場をタップすると、「＋ 本日の作業に追加」「− 本日の作業から外す」が出るようにしました。圃場の出し入れのためだけに作業一覧へ戻る必要がなくなります。押した直後に取り直すので、その場で色が変わります",
-      "⚙ 「🌾 本日の作業圃場登録」(投下量・本日の薬剤・圃場の追加)を、進捗地図のときでも上に出すようにしました。畳んであるので地図は狭くなりません",
+      "⚙ 「本日の作業圃場登録」(投下量・本日の薬剤・圃場の追加)を、進捗地図のときでも上に出すようにしました。畳んであるので地図は狭くなりません",
       "☁ 進捗地図の下にも送信ボタンを置きました。地図を見ながら作業を終えられます",
       "🚦 作業タブの既定の表示を「🚦 進捗地図」にしました。実績入力・並べ替え・アグリノート転記は「📋 作業一覧」側に残してあります。一度切り替えれば、その端末には選んだ方が残ります"
     ]
@@ -10135,7 +10578,7 @@ function SettingsTab(p) {
   }, {
     ver: "v8.61",
     date: "2026-08",
-    notes: ["🗺 圃場の手入力登録をやめました。登録は地図で囲む1本になります。手入力だと位置のない圃場が増え、進捗地図にもナビにも使えないためです。登録済みの圃場の編集(名前・作物・面積・地区)と削除は、これまでどおり「📋 圃場一覧」の各行からできます"]
+    notes: ["🗺 圃場の手入力登録をやめました。登録は地図で囲む1本になります。手入力だと位置のない圃場が増え、進捗地図にもナビにも使えないためです。登録済みの圃場の編集(名前・作物・面積・地区)と削除は、これまでどおり「圃場一覧」の各行からできます"]
   }, {
     ver: "v8.60",
     date: "2026-08",
@@ -10151,7 +10594,7 @@ function SettingsTab(p) {
   }, {
     ver: "v8.57",
     date: "2026-08",
-    notes: ["📋 データベースタブをなくし、タブを5つから4つにしました。圃場の登録・編集は地図タブの「📋 圃場一覧」へ、薬剤とプリセットは調合タブの「🧪 薬剤・プリセット」へ移しています。地図で見ている圃場を直すのに別のタブへ移る必要がありません", "🗺 地図タブの一覧に、地図で囲んでいない圃場も出るようになりました(「・位置未登録」と表示)。囲んだ圃場だけを一覧にしていた頃は、位置のない圃場を直す場所が地図側にありませんでした。行の 📍 で地図のその圃場へ、👁 で地図の表示を切り替えられます", "☁ 薬剤も圃場と同じやり方で共有されるようになりました。登録・編集・削除した時点で自動的に送られ、変わったものだけをやりとりします。これまでは「☁↑ 端末→共有へ保存」で丸ごと上書きするしかなく、他の端末が登録した薬剤が消えるおそれがありました。※スプレッドシート側の Code.gs を新しいものに差し替えて再デプロイしてください(「薬剤マスタ」シートが自動で作られます)", "⚙ 設定タブの「送信・共有」を4つの段に分けました。①つなぎ先 ②データ共有(圃場・薬剤) ③作業データの送信 ④古い方式。ボタンが6つ並んでどれを押せばよいか分からなかったのを改めています。丸ごと上書きする古いボタンは④の中に畳んであります", "⚙ 接続テストが古い版と判定する目安を pushChems に更新しました。進捗地図は動くのに薬剤だけ共有されない状態を見分けられます"]
+    notes: ["📋 データベースタブをなくし、タブを5つから4つにしました。圃場の登録・編集は地図タブの「圃場一覧」へ、薬剤とプリセットは調合タブの「薬剤・プリセット」へ移しています。地図で見ている圃場を直すのに別のタブへ移る必要がありません", "🗺 地図タブの一覧に、地図で囲んでいない圃場も出るようになりました(「・位置未登録」と表示)。囲んだ圃場だけを一覧にしていた頃は、位置のない圃場を直す場所が地図側にありませんでした。行の 📍 で地図のその圃場へ、👁 で地図の表示を切り替えられます", "☁ 薬剤も圃場と同じやり方で共有されるようになりました。登録・編集・削除した時点で自動的に送られ、変わったものだけをやりとりします。これまでは「☁↑ 端末→共有へ保存」で丸ごと上書きするしかなく、他の端末が登録した薬剤が消えるおそれがありました。※スプレッドシート側の Code.gs を新しいものに差し替えて再デプロイしてください(「薬剤マスタ」シートが自動で作られます)", "⚙ 設定タブの「送信・共有」を4つの段に分けました。①つなぎ先 ②データ共有(圃場・薬剤) ③作業データの送信 ④古い方式。ボタンが6つ並んでどれを押せばよいか分からなかったのを改めています。丸ごと上書きする古いボタンは④の中に畳んであります", "⚙ 接続テストが古い版と判定する目安を pushChems に更新しました。進捗地図は動くのに薬剤だけ共有されない状態を見分けられます"]
   }, {
     ver: "v8.56",
     date: "2026-08",
@@ -12608,12 +13051,6 @@ const S = {
     maxWidth: "var(--shell-w, 640px)",
     margin: "0 auto"
   },
-  eyebrow: {
-    fontSize: 11,
-    letterSpacing: "0.2em",
-    fontWeight: 700,
-    color: "#2E7D4F"
-  },
   title: {
     // 画面が低いときだけ小さくする。幅ではなく高さで見るのは、
     // 幅が足りないのではなく高さが足りないから。
@@ -12675,24 +13112,24 @@ const S = {
     boxShadow: "0 4px 14px rgba(0,0,0,0.25)",
     maxWidth: "92%"
   },
+  // v9.48: 影と大きな角丸をやめ、罫線1本の紙のような面にした。
+  // 見出しの字間(0.12em)と薄い灰色もやめ、本文と同じ濃さの太字にする
   card: {
     background: "#fff",
-    borderRadius: 14,
-    padding: "16px 16px 18px",
-    border: "1.5px solid #D8E0D2",
-    boxShadow: "0 2px 8px rgba(28,43,33,0.05)"
+    borderRadius: 8,
+    padding: "14px 16px 16px",
+    border: "1px solid #D3DCCB"
   },
   cardLabel: {
-    fontSize: 13,
-    letterSpacing: "0.12em",
-    fontWeight: 700,
-    color: "#66756a",
+    fontSize: 15,
+    fontWeight: 800,
+    color: "#1C2B21",
     marginBottom: 12
   },
   segWrap: {
     display: "flex",
     background: "#EDF1EA",
-    borderRadius: 10,
+    borderRadius: 8,
     padding: 3,
     marginBottom: 14
   },
@@ -12704,7 +13141,7 @@ const S = {
     border: "none",
     background: "transparent",
     color: "#66756a",
-    borderRadius: 8,
+    borderRadius: 6,
     cursor: "pointer"
   },
   segOn: {
@@ -12989,7 +13426,7 @@ const S = {
     color: "#fff",
     background: "#2E7D4F",
     border: "none",
-    borderRadius: 11,
+    borderRadius: 8,
     cursor: "pointer"
   },
   secondaryBtn: {
@@ -13074,7 +13511,7 @@ const S = {
   },
   record: {
     border: "1.5px solid #E4EAE0",
-    borderRadius: 11,
+    borderRadius: 6,
     marginBottom: 12,
     overflow: "hidden"
   },
@@ -13155,18 +13592,17 @@ const S = {
     // 1366pxのノートPCだと4つのボタンが341pxずつになって間延びる。
     justifyContent: "center",
     background: "#fff",
-    borderTop: "1.5px solid #D8E0D2",
+    borderTop: "1px solid #D3DCCB",
     paddingBottom: "env(safe-area-inset-bottom)",
-    boxShadow: "0 -2px 12px rgba(28,43,33,0.07)",
     // 地図(Leafletは内部でz-index 400〜800を使う)より必ず上に出す。重なり順は
     // 地図=0 < タブバー=850 < ドラッグ中の札=900 < トースト=1000 < ポップアップ=1100
     zIndex: 850
   },
   hdrChip: {
-    fontSize: 11,
-    fontWeight: 800,
+    fontSize: 11.5,
+    fontWeight: 700,
     padding: "3px 8px",
-    borderRadius: 999,
+    borderRadius: 4,
     border: "1.5px solid transparent",
     lineHeight: 1.4
   },
@@ -13177,14 +13613,21 @@ const S = {
     flexDirection: "column",
     alignItems: "center",
     gap: 2,
-    padding: "10px 0 8px",
+    padding: "8px 0 8px",
     border: "none",
+    // 選んでいるタブは上に線を引いて示す。色だけだと日なたで見分けにくい。
+    // 一括指定(borderTop)で書くと、タブを切り替えたとき React が色だけを外して
+    // 線が黒く残る。幅・種類・色を別々に持たせ、色は常に値を入れる
+    borderTopWidth: 3,
+    borderTopStyle: "solid",
+    borderTopColor: "transparent",
     background: "transparent",
-    color: "#8a978e",
+    color: "#6E7C72",
     cursor: "pointer"
   },
   tabBtnActive: {
-    color: "#2E7D4F"
+    color: "#2E7D4F",
+    borderTopColor: "#2E7D4F"
   },
   linkBtn: {
     border: "none",
@@ -13301,7 +13744,7 @@ const S = {
     fontWeight: 700,
     padding: "10px 10px",
     border: "1.5px solid #D8E0D2",
-    borderRadius: 9,
+    borderRadius: 6,
     background: "#FAFBF8",
     minWidth: 0
   },
@@ -13313,7 +13756,7 @@ const S = {
   totalsItem: {
     flex: 1,
     background: "#EDF5EE",
-    borderRadius: 10,
+    borderRadius: 6,
     padding: "10px 6px",
     textAlign: "center"
   },
@@ -13576,11 +14019,10 @@ const S = {
     color: "#fff",
     background: "#C74E36",
     border: "none",
-    borderRadius: 20,
+    borderRadius: 6,
     cursor: "pointer",
     whiteSpace: "nowrap",
-    flexShrink: 0,
-    boxShadow: "0 2px 8px rgba(199,78,54,0.3)"
+    flexShrink: 0
   },
   warnBand: {
     background: "#FBF0EE",
@@ -13716,14 +14158,12 @@ const S = {
     color: "#7a621f",
     fontWeight: 600
   },
+  // v9.48: 枠付きの丸い札をやめ、ただの小さな文字にした。版数は見たい人だけが見ればよい
   versionTag: {
-    fontSize: 12.5,
-    fontWeight: 800,
-    color: "#66756a",
-    background: "#EDF1EA",
-    border: "1.5px solid #D8E0D2",
-    borderRadius: 20,
-    padding: "5px 12px",
+    fontSize: 12,
+    fontWeight: 600,
+    color: "#7A877E",
+    padding: "6px 0 0",
     whiteSpace: "nowrap"
   },
   unitSelect: {

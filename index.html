@@ -73,6 +73,11 @@
   input, select, textarea { font-size: 16px; } /* iOS自動ズーム防止 */
   /* 地図の高さは app.js が画面の残り全部を実測して入れる。
      ここで !important を付けると、その実測値が効かなくなるので指定しない。 */
+  /* 設定タブ: 箱を離して並べず、罫線でつないだ1つの一覧にする(v9.48)。
+     各 section は app.js の inline style なので !important で上書きする */
+  .settings-list > section { border-radius: 0 !important; border-top-width: 0 !important; }
+  .settings-list > section:first-child { border-radius: 8px 8px 0 0 !important; border-top-width: 1px !important; }
+  .settings-list > section:last-child { border-radius: 0 0 8px 8px !important; }
   @media print {
     .no-print, nav { display: none !important; }
     body { background: #fff; }
