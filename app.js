@@ -15,7 +15,7 @@ const {
 
 // 表示用のアプリ版数。更新を配布するときは sw.js の CACHE_VERSION も同じ番号に上げる
 // (キャッシュが切り替わらないと、画面の版数だけ新しくなって中身が古いままになる)
-const APP_VERSION = "v9.48";
+const APP_VERSION = "v9.49";
 // GASのウェブアプリURLの形。ここから外れた先へ送ると、防除記録(圃場名・作物・
 // 薬剤・記録者名・圃場の緯度経度)が第三者のサーバーへ渡ってしまう。
 // ただし一致しないURLの保存を止めることはしない。Googleが将来URLの形を変えたとき、
@@ -884,6 +884,518 @@ const keepLocalEdit = (oldAt, incAt) => {
   if (a && b) return a >= b;
   return a > b;
 };
+
+// ══════════ Supabase へのつなぎ(v9.49・移行の段階2) ══════════
+//
+// GAS と同じ形の依頼(pushWorks / pull / progress …)を受け取り、
+// Supabase の関数(tm_push / tm_pull)に読み替えて、GAS と同じ形で返す。
+// 呼び出し側(pushItems・pullSharedSync など)は送り先がどちらでも変わらない。
+//
+// GAS との一番の違いは「どちらの編集を採るか」の決め方。
+// GAS は端末の時計(updatedAt)で比べるので、時計がずれた端末の編集が黙って負ける。
+// Supabase はサーバーが振る番号 rev で決める。端末は最後に見た rev を baseRev として
+// 添えて送り、その後に他の端末が書いていれば採られずに conflicts で返ってくる。
+//
+// ただし受信側の取り込み(pullSharedSync)は今も updatedAt で比べている。
+// そこを書き換えずに済むよう、ここで受け取った行の updatedAt を整えてから渡す:
+//   ・この端末がまだ送っていない編集を持つ行 … 渡さない(送ったときに衝突として扱う)
+//   ・それ以外で、サーバーで新しくなった行 … 手元より新しい updatedAt にして渡す
+// これで「時計が遅れている端末の編集が、取り込みで無視され続ける」ことが無くなる。
+const SB_URL = "https://iyssfgchyczietfbnuqy.supabase.co";
+// 公開用のキー(publishable key)。ブラウザに置く前提のもので、秘密ではない。
+// 読み書きできる範囲は、データベース側の権限(RLS と関数の中の確認)で決まる
+const SB_KEY = "sb_publishable_f9CLojC9XaAzoke8Z2KpKg_nG_CY42w";
+const SB_KINDS = {
+  pushFields: "fields",
+  pushWorks: "works",
+  pushChems: "chems"
+};
+// 作業のうち「実績の欄」。tm_push の k_report と同じ並び。ここ以外が「予定の欄」
+const SB_REPORT_KEYS = ["status", "sprayedL", "reportAreaA", "reportedAt", "reportMemo", "by"];
+// 中身の比較から外す欄。送るたびに変わるだけで、編集ではない
+const SB_VOLATILE = ["updatedAt", "deviceId", "baseRev", "touch", "deleted"];
+// キーの順番によらず同じ文字列になる JSON
+const sbStable = v => {
+  if (Array.isArray(v)) return "[" + v.map(sbStable).join(",") + "]";
+  if (v && typeof v === "object") return "{" + Object.keys(v).sort().filter(k => v[k] !== undefined).map(k => JSON.stringify(k) + ":" + sbStable(v[k])).join(",") + "}";
+  return JSON.stringify(v === undefined ? null : v);
+};
+const sbHash = v => {
+  const s = sbStable(v);
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = (h * 33 + s.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(36);
+};
+// 1件の中身を「予定の欄」(p)と「実績の欄」(q)の指紋にする。
+// 圃場・薬剤は欄を分けないので p だけ。by(送った人)も編集ではないので外す。
+// 作業の status は planned と mixed を区別しない。薬剤を足すと mixed になるが、
+// それは予定の編集で、実績(散布済かどうか)には触れていないため
+const sbGroups = (kind, item) => {
+  const plan = {},
+    rep = {};
+  Object.keys(item || {}).forEach(k => {
+    if (SB_VOLATILE.indexOf(k) >= 0) return;
+    if (kind !== "works") {
+      if (k !== "by") plan[k] = item[k];
+      return;
+    }
+    if (SB_REPORT_KEYS.indexOf(k) < 0) plan[k] = item[k];else rep[k] = k === "status" ? item[k] === "done" ? "done" : "" : item[k];
+  });
+  return kind === "works" ? {
+    p: sbHash(plan),
+    q: sbHash(rep)
+  } : {
+    p: sbHash(plan)
+  };
+};
+// 前回サーバーと揃えた指紋(prev)と比べて、触った欄を返す。
+// null は「分からないので両方」、[] は「何も変えていない」
+const sbTouch = (kind, item, prev) => {
+  if (!prev || !prev.p) return null;
+  const g = sbGroups(kind, item);
+  const out = [];
+  if (g.p !== prev.p) out.push("plan");
+  if (kind === "works" && g.q !== prev.q) out.push("report");
+  return out;
+};
+// 受け取った1行を、取り込み側(updatedAt で比べる)に渡せる形にする。
+// local は手元の同じ ID の1件(無ければ null)。null を返したら渡さない
+const sbAdoptRow = (row, local) => {
+  const data = {
+    ...(row.data || {}),
+    id: row.id,
+    deleted: !!row.deleted
+  };
+  if (local && local.updatedAt && local.updatedAt !== local.pushedAt) return null;
+  const mine = String(local && local.updatedAt || "");
+  if (local && String(data.updatedAt || "") <= mine) data.updatedAt = mine + "~";
+  return data;
+};
+// 端末ごとの状態。チームを変えたら捨てる(rev はチームの中でしか意味がない)
+const SB_STATE_KEY = "tankmix:sbstate";
+const SB_SESSION_KEY = "tankmix:sbsession";
+const sbEmptyState = team => ({
+  team,
+  cursor: 0,
+  rows: {
+    fields: {},
+    works: {},
+    chems: {}
+  },
+  force: {
+    fields: [],
+    works: [],
+    chems: []
+  }
+});
+const makeSbBackend = opt => {
+  const url = opt.url,
+    key = opt.key,
+    fetchFn = opt.fetchFn,
+    store = opt.store;
+  const now = opt.now || (() => Date.now());
+  const readJson = (k, fb) => {
+    try {
+      const v = store.getItem(k);
+      return v ? JSON.parse(v) : fb;
+    } catch (e) {
+      return fb;
+    }
+  };
+  const writeJson = (k, v) => {
+    try {
+      store.setItem(k, JSON.stringify(v));
+    } catch (e) {/* 容量不足。次回は送り直しになるだけ */}
+  };
+  const loadState = team => {
+    const s = readJson(SB_STATE_KEY, null);
+    return s && s.team === team && s.rows ? s : sbEmptyState(team);
+  };
+  // 通信できなかったときだけ null。応答があれば {status, body}
+  const req = async (path, init) => {
+    try {
+      const res = await fetchFn(url + path, init);
+      const text = await res.text();
+      let body = null;
+      try {
+        body = text ? JSON.parse(text) : null;
+      } catch (e) {
+        body = text;
+      }
+      return {
+        status: res.status,
+        body
+      };
+    } catch (e) {
+      return null;
+    }
+  };
+  const authHeaders = tok => ({
+    apikey: key,
+    Authorization: "Bearer " + (tok || key),
+    "Content-Type": "application/json"
+  });
+  const keepSession = b => {
+    const s = {
+      at: b.access_token,
+      rt: b.refresh_token,
+      exp: b.expires_at ? b.expires_at * 1000 : now() + (b.expires_in || 3600) * 1000,
+      uid: b.user && b.user.id || ""
+    };
+    writeJson(SB_SESSION_KEY, s);
+    return s;
+  };
+  class SbError extends Error {}
+  // 同時に何本も呼ばれても、ログインは1回にまとめる(匿名ユーザーが増えないように)
+  let sessionP = null;
+  const signIn = async force => {
+    let s = readJson(SB_SESSION_KEY, null);
+    if (s && s.at && !force && s.exp - 60000 > now()) return s;
+    if (s && s.rt) {
+      const r = await req("/auth/v1/token?grant_type=refresh_token", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({
+          refresh_token: s.rt
+        })
+      });
+      if (!r) return null;
+      if (r.status === 200 && r.body && r.body.access_token) return keepSession(r.body);
+      // 更新用の鍵が使えなくなっていたら、新しく匿名で入り直す。
+      // チームへの参加もやり直しになるが、データはチームに付いているので失わない
+    }
+    const r = await req("/auth/v1/signup", {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({
+        data: {}
+      })
+    });
+    if (!r) return null;
+    if (r.status === 200 && r.body && r.body.access_token) return keepSession(r.body);
+    const code = r.body && (r.body.error_code || r.body.code || r.body.msg) || r.status;
+    throw new SbError(code === "anonymous_provider_disabled" ? "Supabaseで匿名ログインが無効です。管理画面のAuthentication→Sign In / Providersで「Allow anonymous sign-ins」をオンにしてください" : "ログインに失敗しました(" + code + ")");
+  };
+  const session = force => {
+    if (!sessionP) sessionP = signIn(force).finally(() => {
+      sessionP = null;
+    });
+    return sessionP;
+  };
+  // RPC を呼ぶ。期限切れなら鍵を更新して1回だけやり直す。
+  // 戻り値は応答の中身。通信できなければ null
+  const rpc = async (name, args) => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const s = await session(attempt > 0);
+      if (!s) return null;
+      const r = await req("/rest/v1/rpc/" + name, {
+        method: "POST",
+        headers: authHeaders(s.at),
+        body: JSON.stringify(args)
+      });
+      if (!r) return null;
+      if (r.status === 200) return r.body;
+      if (r.status === 401 && attempt === 0) continue;
+      const b = r.body || {};
+      throw new SbError(b.code === "42501" ? "not a member" : b.message || "HTTP " + r.status);
+    }
+    return null;
+  };
+  // チームへの参加。端末(ログインのユーザー)ごとに1回でよいので覚えておく
+  const join = async (team, by, device) => {
+    const s = await session(false);
+    if (!s) return null;
+    const mark = s.uid + "|" + team;
+    if (store.getItem("tankmix:sbjoined") === mark) return true;
+    const r = await rpc("tm_join", {
+      p_team: team,
+      p_recorder: by || "",
+      p_device: device || ""
+    });
+    if (!r) return null;
+    try {
+      store.setItem("tankmix:sbjoined", mark);
+    } catch (e) {/* 次回もう一度参加するだけ */}
+    return true;
+  };
+  // 参加済みの印が古い(別の端末で入り直した等)と not a member になる。参加し直して1回だけやり直す
+  const asMember = async (team, body, fn) => {
+    if (!(await join(team, body.by, body.deviceId))) return null;
+    try {
+      return await fn();
+    } catch (e) {
+      if (!(e instanceof SbError) || e.message !== "not a member") throw e;
+      store.removeItem("tankmix:sbjoined");
+      if (!(await join(team, body.by, body.deviceId))) return null;
+      return await fn();
+    }
+  };
+  const push = async (kind, body) => {
+    const team = String(body.team || "").trim();
+    const st = loadState(team);
+    const rows = st.rows[kind];
+    const items = Array.isArray(body.items) ? body.items : [];
+    const out = [],
+      sentItems = {};
+    let same = 0;
+    items.forEach(it => {
+      const id = String(it.id);
+      const e = rows[id];
+      if (it.deleted) {
+        out.push({
+          ...it,
+          baseRev: e ? e.r : 0
+        });
+        sentItems[id] = it;
+        return;
+      }
+      const touch = sbTouch(kind, it, e);
+      // 中身が前回揃えたときと同じなら送らない。送ると rev だけ進み、
+      // 他の端末の編集と重なったように見えてしまう
+      if (touch && touch.length === 0) {
+        same++;
+        return;
+      }
+      const o = {
+        ...it,
+        baseRev: e ? e.r : 0
+      };
+      if (touch && kind === "works") o.touch = touch;
+      out.push(o);
+      sentItems[id] = o;
+    });
+    let res = {
+      applied: [],
+      conflicts: []
+    };
+    if (out.length) {
+      res = await asMember(team, body, () => rpc("tm_push", {
+        p_kind: kind,
+        p_team: team,
+        p_items: out
+      }));
+      if (!res) return null;
+    }
+    // 他の端末の分を読み込み直してから書く(送っている間に受信が走っていることがある)
+    const st2 = loadState(team);
+    const rows2 = st2.rows[kind];
+    (res.applied || []).forEach(a => {
+      const id = String(a.id);
+      const it = sentItems[id];
+      const e = rows2[id] || {
+        r: 0,
+        s: 0
+      };
+      const partial = kind === "works" && it && Array.isArray(it.touch) && it.touch.length < 2;
+      // 一部の欄だけ送ったときは、サーバー側で他の端末の欄と合わさっている。
+      // s(見た番号)を進めず、次の受信でその合わさった中身を取り込ませる
+      rows2[id] = {
+        ...e,
+        r: Math.max(e.r || 0, a.rev),
+        s: partial ? e.s || 0 : Math.max(e.s || 0, a.rev),
+        ...(it ? sbGroups(kind, it) : {})
+      };
+    });
+    (res.conflicts || []).forEach(c => {
+      const id = String(c.id);
+      rows2[id] = {
+        r: c.rev,
+        s: c.rev,
+        ...sbGroups(kind, c.data || {})
+      };
+      st2.force[kind] = (st2.force[kind] || []).filter(x => String(x.id) !== id).concat([{
+        id,
+        rev: c.rev,
+        deleted: !!c.deleted,
+        data: c.data || {}
+      }]);
+    });
+    writeJson(SB_STATE_KEY, st2);
+    return {
+      ok: true,
+      sent: items.length,
+      same,
+      conflicts: (res.conflicts || []).length,
+      // GAS の台帳の有無を見ている呼び出し側向け。Supabase では台帳は作業から作る(tm_ledger)
+      ledgerAdded: 0,
+      ledgerUpdated: 0
+    };
+  };
+  const pull = async body => {
+    const team = String(body.team || "").trim();
+    const got = {
+      fields: [],
+      works: [],
+      chems: []
+    };
+    let cursor = loadState(team).cursor || 0;
+    for (let i = 0; i < 20; i++) {
+      const r = await asMember(team, body, () => rpc("tm_pull", {
+        p_team: team,
+        p_since: cursor
+      }));
+      if (!r) return null;
+      ["fields", "works", "chems"].forEach(k => {
+        (r[k] || []).forEach(x => got[k].push(x));
+      });
+      // 直近60秒の行は cursor が進まず次回も返る。more のときだけ続けて取りに行く
+      const next = Number(r.cursor) || cursor;
+      if (!r.more || next <= cursor) {
+        cursor = next;
+        break;
+      }
+      cursor = next;
+    }
+    const st = loadState(team);
+    const out = {
+      ok: true,
+      plan: true,
+      fields: [],
+      works: [],
+      chems: []
+    };
+    ["fields", "works", "chems"].forEach(k => {
+      const rows = st.rows[k];
+      const localById = opt.readLocal ? opt.readLocal(k) : new Map();
+      // 同じ行が何度も来たら、番号の大きいほうだけを見る
+      const byId = new Map();
+      got[k].forEach(x => {
+        const id = String(x.id);
+        const prev = byId.get(id);
+        if (!prev || prev.rev < x.rev) byId.set(id, x);
+      });
+      const forced = new Set();
+      (st.force[k] || []).forEach(f => {
+        const id = String(f.id);
+        const prev = byId.get(id);
+        if (!prev || prev.rev <= f.rev) byId.set(id, f);
+        forced.add(id);
+      });
+      st.force[k] = [];
+      byId.forEach((x, id) => {
+        const e = rows[id] || {
+          r: 0,
+          s: 0
+        };
+        const local = localById.get(id) || null;
+        const fresh = forced.has(id) || x.rev > (e.s || 0);
+        if (!fresh) {
+          // もう取り込んだ行(自分が送った行の戻りなど)。中身は手元と同じなので、
+          // updatedAt を触らずに渡す(取り込み側が「同じ」と見て何もしない)
+          out[k].push({
+            ...(x.data || {}),
+            id: x.id,
+            deleted: !!x.deleted
+          });
+          return;
+        }
+        const adopted = sbAdoptRow(x, local);
+        // まだ送っていない手元の編集がある。番号を進めずに置いておけば、
+        // 送ったときにサーバーが重なりを見つけて conflicts で返す
+        if (!adopted) return;
+        rows[id] = {
+          r: Math.max(e.r || 0, x.rev),
+          s: x.rev,
+          ...sbGroups(k, x.data || {})
+        };
+        out[k].push(adopted);
+      });
+    });
+    st.cursor = cursor;
+    writeJson(SB_STATE_KEY, st);
+    return out;
+  };
+  const progress = async body => {
+    const team = String(body.team || "").trim();
+    const from = String(body.from || body.date || ""),
+      to = String(body.to || body.date || "");
+    let q = "/rest/v1/tm_works?select=id,data&deleted=is.false&team=eq." + encodeURIComponent(team);
+    if (from) q += "&work_date=gte." + encodeURIComponent(from);
+    if (to) q += "&work_date=lte." + encodeURIComponent(to);
+    const list = await asMember(team, body, async () => {
+      const s = await session(false);
+      if (!s) return null;
+      const r = await req(q, {
+        headers: authHeaders(s.at)
+      });
+      if (!r) return null;
+      if (r.status !== 200) throw new SbError(r.body && r.body.message || "HTTP " + r.status);
+      return r.body;
+    });
+    if (!list) return null;
+    return {
+      ok: true,
+      items: list.map(x => {
+        const d = x.data || {};
+        return {
+          id: x.id,
+          fieldId: Number(d.fieldId),
+          workDate: ymd(d.workDate),
+          status: String(d.status || "planned"),
+          sprayedL: Number(d.sprayedL) || 0,
+          areaA: d.reportAreaA === "" || d.reportAreaA === undefined ? "" : Number(d.reportAreaA),
+          by: String(d.by || ""),
+          at: ymd(d.reportedAt) || ymd(d.updatedAt) || "",
+          atTime: String(d.reportedAt || "")
+        };
+      })
+    };
+  };
+  // 農薬データは Storage の非公開バケットに置く。チームに参加している端末だけが読める
+  const chemdb = async body => {
+    const team = String(body.team || "").trim();
+    if (!team) throw new SbError("チームコードを設定してください");
+    const text = await asMember(team, body, async () => {
+      const s = await session(false);
+      if (!s) return null;
+      const r = await req("/storage/v1/object/authenticated/chemdb/chemdb.json", {
+        headers: {
+          apikey: key,
+          Authorization: "Bearer " + s.at
+        }
+      });
+      if (!r) return null;
+      if (r.status === 400 || r.status === 404) throw new SbError("chemdb not found");
+      if (r.status !== 200) throw new SbError("HTTP " + r.status);
+      return typeof r.body === "string" ? r.body : JSON.stringify(r.body);
+    });
+    if (text === null) return null;
+    return {
+      ok: true,
+      total: 1,
+      chunk: text
+    };
+  };
+  const call = async body => {
+    const type = body && body.type;
+    try {
+      if (SB_KINDS[type]) return await push(SB_KINDS[type], body);
+      if (type === "pull") return await pull(body);
+      if (type === "progress") return await progress(body);
+      if (type === "chemdbLoad") return await chemdb(body);
+      if (type === "ping") {
+        const team = String(body.team || "").trim();
+        const ok = team ? await join(team, body.by, body.deviceId) : await session(false);
+        return ok ? {
+          ok: true
+        } : null;
+      }
+      // スプレッドシートの台帳・丸ごと保存は GAS だけのもの
+      return {
+        ok: false,
+        error: "Supabaseでは使えません(GASを選んだときだけの機能です)"
+      };
+    } catch (e) {
+      return {
+        ok: false,
+        error: e && e.message ? e.message : String(e)
+      };
+    }
+  };
+  return {
+    call
+  };
+};
 // 2件目以降にだけ端末IDを混ぜる理由。
 //
 // nth は「この端末が持っている作業」だけを見て空き番号を探す(makeWork)。
@@ -1434,6 +1946,15 @@ function App() {
   // 作業を作る時点で計算できる。
   const [dayRateRaw, setDayRateRaw] = useState(() => load("tankmix:dayrate", null));
   const [gasUrl, setGasUrlState] = useState(() => localStorage.getItem("tankmix:gasurl") || "");
+  // 送り先の種類(v9.49)。"gas" か "supabase"。既定は今までどおり GAS
+  const [backend, setBackendState] = useState(() => localStorage.getItem("tankmix:backend") === "supabase" ? "supabase" : "gas");
+  const setBackend = v => {
+    const b = v === "supabase" ? "supabase" : "gas";
+    setBackendState(b);
+    localStorage.setItem("tankmix:backend", b);
+  };
+  // 送り先が決まっているか。GAS は URL、Supabase はつなぎ先が決まっているので常に決まっている
+  const sendTarget = backend === "supabase" ? SB_URL : gasUrl.trim();
   const [recorder, setRecorderState] = useState(() => localStorage.getItem("tankmix:recorder") || "");
   const [teamCode, setTeamCodeState] = useState(() => localStorage.getItem("tankmix:teamcode") || "");
   // この起動時のチームコード。変更を検知するためだけに使う。
@@ -2476,6 +2997,7 @@ function App() {
     setWorksSave(works.filter(w => w.id !== id));
   };
   const post = async (body, retries = 2) => {
+    if (localStorage.getItem("tankmix:backend") === "supabase") return postSb(body, retries);
     const url = (localStorage.getItem("tankmix:gasurl") || "").trim();
     if (!url) return null;
     // 共有パスワードは全ての送信に乗せる。GAS側で SHARED_SECRET が未設定なら
@@ -2501,6 +3023,50 @@ function App() {
         }
         if (j) return j;
       } catch (e) {/* リトライへ */}
+      if (attempt < retries) await new Promise(r => setTimeout(r, 800 * (attempt + 1)));
+    }
+    return null;
+  };
+  // Supabase へ送る(v9.49)。依頼と応答の形は GAS と同じにしてある(makeSbBackend)。
+  // 通信できなかったときは GAS と同じく少し待って送り直す
+  const sbRef = useRef(null);
+  const postSb = async (body, retries) => {
+    if (!sbRef.current) sbRef.current = makeSbBackend({
+      url: SB_URL,
+      key: SB_KEY,
+      fetchFn: (u, init) => fetch(u, init),
+      store: localStorage,
+      // 受信した行を手元と突き合わせるための、手元の一覧。
+      // 消してまだ送っていないもの(墓標)も「送っていない編集」として混ぜる。
+      // 混ぜないと、消したばかりの行が受信で生き返る
+      readLocal: kind => {
+        const key = kind === "fields" ? "tankmix:fields" : kind === "works" ? "tankmix:works" : "tankmix:chemmaster";
+        const m = new Map();
+        load(key, []).forEach(x => {
+          if (x) m.set(String(kind === "chems" ? x.id || chemIdOf(x) : x.id), x);
+        });
+        (loadTombs()[kind] || []).forEach(t => {
+          const id = String(t.id);
+          if (!m.has(id)) m.set(id, {
+            id,
+            updatedAt: t.updatedAt || "tomb",
+            pushedAt: null
+          });
+        });
+        return m;
+      }
+    });
+    const withWho = {
+      ...body,
+      by: body.by || recorder,
+      deviceId
+    };
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      const j = await sbRef.current.call(withWho);
+      if (j) {
+        if (j.conflicts) flash("他の端末の変更と重なった " + j.conflicts + " 件は、サーバーの内容に合わせます(次の受信で反映)");
+        return j;
+      }
       if (attempt < retries) await new Promise(r => setTimeout(r, 800 * (attempt + 1)));
     }
     return null;
@@ -2642,6 +3208,19 @@ function App() {
   };
 
   const testConnection = async () => {
+    if (backend === "supabase") {
+      if (!teamCode.trim()) {
+        flash("チームコードを設定してください");
+        return;
+      }
+      flash("接続を確認中…");
+      const j = await post({
+        type: "ping",
+        team: teamCode.trim()
+      }, 0);
+      flash(!j ? "❌ Supabaseに接続できません。電波を確認してください" : j.ok ? "✅ 接続OK(Supabase・チーム「" + teamCode.trim() + "」に参加済み)" : "❌ " + j.error);
+      return;
+    }
     const url = gasUrl.trim();
     if (!url) {
       flash("URLを入力してください");
@@ -2672,6 +3251,11 @@ function App() {
     }
   };
   const cloudSave = async () => {
+    // 丸ごと保存・読込はスプレッドシートの1セルを使う GAS だけの仕組み
+    if (backend === "supabase") {
+      flash("Supabaseでは使いません。共有は「今すぐ同期する」で行います");
+      return;
+    }
     if (!shareOn) {
       flash(notReadyMsg());
       return;
@@ -2718,6 +3302,11 @@ function App() {
     } else flash("保存に失敗しました。URLとGASの更新・デプロイを確認してください");
   };
   const cloudLoad = async () => {
+    // 丸ごと保存・読込はスプレッドシートの1セルを使う GAS だけの仕組み
+    if (backend === "supabase") {
+      flash("Supabaseでは使いません。共有は「今すぐ同期する」で行います");
+      return;
+    }
     if (!shareOn) {
       flash(notReadyMsg());
       return;
@@ -2772,12 +3361,13 @@ function App() {
 
   const syncReady = () => {
     if (!shareOn) return false; // 共有オフ。送りも受け取りもしない
+    if (localStorage.getItem("tankmix:backend") === "supabase") return !!teamCode.trim();
     const url = (localStorage.getItem("tankmix:gasurl") || "").trim();
     return !!url && !!teamCode.trim();
   };
   // 共有できない理由は2つあり、直し方が違う。まとめて同じ文言を出すと
   // 「URLもチームも入っているのに送れない」の原因が分からなくなる。
-  const notReadyMsg = () => shareOn ? "送信先URLとチームコードを設定してください" : "共有がオフです。画面右上の「共有オフ」を押してオンにしてください";
+  const notReadyMsg = () => shareOn ? backend === "supabase" ? "チームコードを設定してください" : "送信先URLとチームコードを設定してください" : "共有がオフです。画面右上の「共有オフ」を押してオンにしてください";
   const fieldToItem = f => {
     const c = compactField(f);
     return {
@@ -3353,9 +3943,9 @@ function App() {
     };
   }, []);
   const importChemDb = async () => {
-    const url = (localStorage.getItem("tankmix:gasurl") || "").trim();
-    if (!url) {
-      flash("先に「送信・共有設定」で送信先URLを設定してください");
+    const isSb = backend === "supabase";
+    if (isSb ? !teamCode.trim() : !gasUrl.trim()) {
+      flash(isSb ? "先に「送信・共有」でチームコードを設定してください" : "先に「送信・共有設定」で送信先URLを設定してください");
       return;
     }
     if (chemDbBusy) return; // 二重押し防止(ボタン側でも disabled にしている)
@@ -3369,12 +3959,13 @@ function App() {
       while (part < total) {
         const j = await post({
           type: "chemdbLoad",
+          team: teamCode.trim(),
           part,
           size: 250000
         }, 2);
         if (!j) throw new Error("送信先につながりません");
         if (j.error === "auth") return; // 案内は post() が出している
-        if (!j.ok) throw new Error(j.error === "chemdb not found" ? "Googleドライブに chemdb.json が見つかりません。スクリプトプロパティ CHEMDB_FILE_ID を確認してください" : j.error || "取得に失敗しました");
+        if (!j.ok) throw new Error(j.error === "chemdb not found" ? isSb ? "Supabaseの Storage「chemdb」に chemdb.json がありません。管理画面から上げてください" : "Googleドライブに chemdb.json が見つかりません。スクリプトプロパティ CHEMDB_FILE_ID を確認してください" : j.error || "取得に失敗しました");
         total = Math.max(1, Number(j.total) || 1);
         text += String(j.chunk || "");
         part++;
@@ -3753,7 +4344,7 @@ function App() {
     pushResults,
     syncing,
     exportCSV,
-    gasUrl,
+    gasUrl: sendTarget,
     presets,
     lastMix,
     chemMaster,
@@ -3840,6 +4431,8 @@ function App() {
     setTankCapacityL,
     gasUrl,
     setGasUrl,
+    backend,
+    setBackend,
     recorder,
     setRecorder,
     teamCode,
@@ -9759,7 +10352,24 @@ function SettingsTab(p) {
     }
   }, "画面右上のボタンと同じものです")), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "オフにすると、この端末は送りも受け取りもしません。記録は今までどおり端末に残り、オンに戻したときにまとめて送られます。アプリを閉じてもこの設定は残ります(常時つないでいる接続は無く、送るときだけ通信しているため、閉じても切断は起きません)。"), secHead("１　つなぎ先"), /*#__PURE__*/React.createElement("label", {
+  }, "オフにすると、この端末は送りも受け取りもしません。記録は今までどおり端末に残り、オンに戻したときにまとめて送られます。アプリを閉じてもこの設定は残ります(常時つないでいる接続は無く、送るときだけ通信しているため、閉じても切断は起きません)。"), secHead("１　つなぎ先"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      ...S.segWrap,
+      marginBottom: 8
+    },
+    role: "group",
+    "aria-label": "送信先の種類"
+  }, [["gas", "GAS(従来)"], ["supabase", "Supabase"]].map(v => /*#__PURE__*/React.createElement("button", {
+    key: v[0],
+    onClick: () => p.setBackend(v[0]),
+    "aria-pressed": p.backend === v[0],
+    style: {
+      ...S.seg,
+      ...(p.backend === v[0] ? S.segOn : {})
+    }
+  }, v[1]))), p.backend === "supabase" ? /*#__PURE__*/React.createElement("p", {
+    style: S.note
+  }, "Supabase(移行先のデータベース)へ送ります。つなぎ先は決まっているので、入れるのはチームコードだけです。この端末は初回に自動でログインし、チームコードのチームに参加します。同じチームの端末どうしで共有されます。移行が済むまでは、GASのスプレッドシートには書かれません。") : /*#__PURE__*/React.createElement("label", {
     style: S.areaField
   }, /*#__PURE__*/React.createElement("span", {
     style: S.smallLabel
@@ -9808,12 +10418,12 @@ function SettingsTab(p) {
       lineHeight: 1.6,
       color: "#6B4E00"
     }
-  }, "⚠ チームコードを「" + p.teamCodeAtLoad + "」から変えています。前のチームで登録した圃場・作業・薬剤はこの端末に残ったままで、そのまま編集すると新しいチームへ送られます。持ち込みたくなければ、共有をオフにするか、対象の圃場を先に外してください。"))), /*#__PURE__*/React.createElement("div", {
+  }, "⚠ チームコードを「" + p.teamCodeAtLoad + "」から変えています。前のチームで登録した圃場・作業・薬剤はこの端末に残ったままで、そのまま編集すると新しいチームへ送られます。持ち込みたくなければ、共有をオフにするか、対象の圃場を先に外してください。"))), !(p.backend === "supabase") && /*#__PURE__*/React.createElement("div", {
     style: {
       ...S.smallLabel,
       marginTop: 12
     }
-  }, "共有パスワード(GASのSHARED_SECRETと同じ文字列)"), /*#__PURE__*/React.createElement("div", {
+  }, "共有パスワード(GASのSHARED_SECRETと同じ文字列)"), !(p.backend === "supabase") && /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       gap: 8,
@@ -9852,7 +10462,7 @@ function SettingsTab(p) {
       width: "100%",
       marginTop: 12
     }
-  }, "接続テスト"), /*#__PURE__*/React.createElement("button", {
+  }, "接続テスト"), !(p.backend === "supabase") && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
     onClick: p.ledgerCheck,
     style: {
       ...S.smallSecondary,
@@ -9886,9 +10496,9 @@ function SettingsTab(p) {
     }
   }, "🧹 余分な行も消して作り直す(消す " + p.ledgerPlan.purgeable + ")"), ledgerPlanBlock(p.ledgerPlan), ledgerPlanBlock(p.ledgerDone), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "「台帳の照合」は、「防除記録」シートを「作業」シートから作り直せるかを見るためのものです(読むだけで、シートは書き換えません)。v9.15 で、端末が台帳へ別に送っていた仕組み(調合・実績・取り消しの個別送信)は既にやめてあります。台帳は進捗の送信(pushWorks)を受けたGAS側が直接書きます。ここは食い違いが出ていないかを確かめる開発用の道具として残しています。"), ledgerReportBlock(p.ledgerReport), /*#__PURE__*/React.createElement("p", {
+  }, "「台帳の照合」は、「防除記録」シートを「作業」シートから作り直せるかを見るためのものです(読むだけで、シートは書き換えません)。v9.15 で、端末が台帳へ別に送っていた仕組み(調合・実績・取り消しの個別送信)は既にやめてあります。台帳は進捗の送信(pushWorks)を受けたGAS側が直接書きます。ここは食い違いが出ていないかを確かめる開発用の道具として残しています。"), ledgerReportBlock(p.ledgerReport)), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "チームコードは、一緒に作業する端末で同じ文字列にします。大文字と小文字は区別されます。共有パスワードはGAS側でスクリプトプロパティ SHARED_SECRET を設定しているときだけ使います。未設定なら空欄で動きますが、その場合はURLを知っている人なら誰でも書き込めます。"), secHead("２　データ共有(圃場・薬剤)"), /*#__PURE__*/React.createElement("button", {
+  }, "チームコードは、一緒に作業する端末で同じ文字列にします。大文字と小文字は区別されます。" + (p.backend === "supabase" ? "" : "共有パスワードはGAS側でスクリプトプロパティ SHARED_SECRET を設定しているときだけ使います。未設定なら空欄で動きますが、その場合はURLを知っている人なら誰でも書き込めます。")), secHead("２　データ共有(圃場・薬剤)"), /*#__PURE__*/React.createElement("button", {
     onClick: p.syncShared,
     disabled: p.syncing,
     style: {
