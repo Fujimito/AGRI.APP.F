@@ -15,7 +15,7 @@ const {
 
 // 表示用のアプリ版数。更新を配布するときは sw.js の CACHE_VERSION も同じ番号に上げる
 // (キャッシュが切り替わらないと、画面の版数だけ新しくなって中身が古いままになる)
-const APP_VERSION = "v9.59";
+const APP_VERSION = "v9.60";
 // 地図ラベル(LeafletのTooltipはHTML文字列として解釈されるため、
 // 圃場名・作物名に記号が含まれてもタグとして実行されないようエスケープする)
 function escapeHtml(s) {
@@ -4506,23 +4506,16 @@ function CalcTab(p) {
     disabled: p.chems.length <= 1,
     "aria-label": "削除"
   }, "✕")), /*#__PURE__*/React.createElement("div", {
+    // v9.60: 種類(殺菌剤・殺虫剤など)の選択はこの電卓では外した。計算に使わないため。
+    // 剤型は混ぜる順番と g / mL の出し分けに使うので残す
     style: S.chemSelectRow
   }, /*#__PURE__*/React.createElement("select", {
-    value: c.use || "fungicide",
-    onChange: e => p.update(c.id, "use", e.target.value),
-    style: {
-      ...S.formSelect,
-      flex: 1
-    }
-  }, USES.map(u => /*#__PURE__*/React.createElement("option", {
-    key: u.key,
-    value: u.key
-  }, u.label))), /*#__PURE__*/React.createElement("select", {
     value: c.form,
     onChange: e => p.update(c.id, "form", e.target.value),
     style: {
       ...S.formSelect,
-      flex: 1
+      flex: 1,
+      maxWidth: "none"
     }
   }, FORMS.map(f => /*#__PURE__*/React.createElement("option", {
     key: f.key,
@@ -4736,7 +4729,7 @@ function CalcTab(p) {
     }
   }), c.name || "(無名)", /*#__PURE__*/React.createElement("span", {
     style: S.tdSub
-  }, useLabel(c.use), "・", formLabel(c.form), "・", fmt(parseFloat(c.ratio)), "倍")), /*#__PURE__*/React.createElement("td", {
+  }, formLabel(c.form), "・", fmt(parseFloat(c.ratio)), "倍")), /*#__PURE__*/React.createElement("td", {
     style: S.tdMl,
     className: "num"
   }, fmt(c.ml), /*#__PURE__*/React.createElement("small", {

@@ -3095,3 +3095,14 @@ sbAsync().then(finish, e => { fails.push("SB送受 例外 " + (e && e.stack || e
   // 2列の欄が中の選択欄に押し広げられてはみ出さない
   eq("2列の欄は minmax(0, 1fr)", src.includes('gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",'), true);
 }
+
+// ── v9.60: 調合電卓では種類(殺菌剤・殺虫剤)を入れない ──────────
+{
+  const cs = src.indexOf("function CalcTab(p)"), ce = src.indexOf("function WorkTab(p)");
+  const calcSrc = src.slice(cs, ce);
+  eq("調合電卓に種類の選択欄が無い", calcSrc.includes('p.update(c.id, "use"'), false);
+  eq("調合電卓の結果に種類を出さない", calcSrc.includes("useLabel(c.use)"), false);
+  eq("調合電卓の剤型の選択欄は残す", calcSrc.includes('p.update(c.id, "form"'), true);
+  // 作業タブ②と登録薬剤の種類は残す
+  eq("作業タブ②の種類の選択欄は残す", src.includes('p.updateDayChem(c.id, "use"'), true);
+}
