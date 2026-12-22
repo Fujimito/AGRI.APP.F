@@ -83,6 +83,9 @@
     .no-print, nav { display: none !important; }
     body { background: #fff; }
     .print-only { display: block !important; }
+    /* 防除記録の表は画面では横に流すが、紙には全部の列を載せる(v9.51) */
+    .rec-table-wrap { overflow: visible !important; border: none !important; }
+    .rec-table-wrap th, .rec-table-wrap td { position: static !important; }
   }
   /* 圃場名の札。下に塗りと衛星写真が来るので、暗い無彩色にして文字を読ませる。
      v9.01 でツールチップをやめ、divIcon のマーカーにした。
