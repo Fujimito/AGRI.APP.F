@@ -39,6 +39,7 @@ const EXPORTS = [
   "DUP_NEAR_RATIO", "DUP_NEAR_MIN_M", "DUP_AREA_RATIO",
   "computeMixDose",
   "recordFieldKey", "filterRecords", "summarizeRecords", "fmtChemAmount", "worksToCSV",
+  "SB_URL", "SB_KEY", "SB_REPORT_KEYS", "sbStable", "sbHash", "sbGroups", "sbTouch", "sbAdoptRow", "makeSbBackend",
 ];
 
 // 末尾の描画開始行を差し替える。ここが変わったらテスト側も直すこと
@@ -2902,7 +2903,214 @@ eq("版数 app.js と sw.js が一致", swVer, t.APP_VERSION);
   eq("CSV 数式は文字列化", csv.indexOf("'=1+1") > 0, true);
 }
 
+
+// ── Supabase へのつなぎ(v9.49) ──────────────────────────
+{
+  eq("SB つなぎ先", t.SB_URL, "https://iyssfgchyczietfbnuqy.supabase.co");
+  eq("SB 実績の欄は tm_push と同じ", t.SB_REPORT_KEYS.join(","), "status,sprayedL,reportAreaA,reportedAt,reportMemo,by");
+  eq("SB 安定JSONはキー順によらない", t.sbStable({ b: 1, a: [1, { d: 2, c: 3 }] }), t.sbStable({ a: [1, { c: 3, d: 2 }], b: 1 }));
+  const w = { id: "w1", workDate: "2026-06-01", fieldId: 1, status: "mixed", chems: [{ name: "A" }], sprayedL: 0, by: "", updatedAt: "2026-06-01T01:00:00Z", deviceId: "d1" };
+  const g = t.sbGroups("works", w);
+  eq("SB 送るたびに変わる欄は指紋に入れない", t.sbGroups("works", { ...w, updatedAt: "x", deviceId: "d2" }), g);
+  eq("SB planned と mixed は実績の変更ではない", t.sbGroups("works", { ...w, status: "planned" }).q, g.q);
+  eq("SB 散布済は実績の変更", t.sbGroups("works", { ...w, status: "done" }).q === g.q, false);
+  eq("SB 圃場は by を比べない", t.sbGroups("fields", { id: 1, name: "a", by: "x" }), t.sbGroups("fields", { id: 1, name: "a", by: "y" }));
+  eq("SB 揃えた記録が無ければ両方", t.sbTouch("works", w, null), null);
+  eq("SB 変えていなければ空", t.sbTouch("works", w, g), []);
+  eq("SB 薬剤を変えたら予定だけ", t.sbTouch("works", { ...w, chems: [] }, g), ["plan"]);
+  eq("SB 散布済にしたら実績だけ", t.sbTouch("works", { ...w, status: "done", sprayedL: 30 }, g), ["report"]);
+  const row = { id: "w1", rev: 5, deleted: false, data: { id: "w1", memo: "x", updatedAt: "2026-06-01T00:00:00Z" } };
+  eq("SB 手元に無ければそのまま", t.sbAdoptRow(row, null).updatedAt, "2026-06-01T00:00:00Z");
+  eq("SB 手元が新しい時計でも、サーバーの新しい行が勝つ", t.sbAdoptRow(row, { updatedAt: "2026-06-02T00:00:00Z", pushedAt: "2026-06-02T00:00:00Z" }).updatedAt, "2026-06-02T00:00:00Z~");
+  eq("SB 送っていない編集があれば渡さない", t.sbAdoptRow(row, { updatedAt: "2026-06-02T00:00:00Z", pushedAt: "2026-06-01T00:00:00Z" }), null);
+  eq("SB 墓標は deleted を付けて渡す", t.sbAdoptRow({ ...row, deleted: true }, null).deleted, true);
+}
+
+// 同じ考え方の小さなサーバーを手元に作り、端末2台で送受信を確かめる
+const fakeSupabase = () => {
+  let seq = 0, users = 0;
+  const tbl = { fields: {}, works: {}, chems: {} }, members = new Set();
+  const REP = t.SB_REPORT_KEYS;
+  const pick = (o, keep) => Object.keys(o).filter(k => keep(k)).reduce((a, k) => (a[k] = o[k], a), {});
+  const res = (status, body) => ({ status, text: async () => JSON.stringify(body) });
+  const push = (uid, kind, team, items) => {
+    const applied = [], conflicts = [];
+    items.forEach(it => {
+      const id = String(it.id), base = Number(it.baseRev) || 0;
+      const touch = Array.isArray(it.touch) ? it.touch : ["plan", "report"];
+      const del = it.deleted === true;
+      const body = pick(it, k => k !== "baseRev" && k !== "touch" && k !== "deleted");
+      const key = team + "|" + id, cur = tbl[kind][key];
+      if (!cur) {
+        const rev = ++seq;
+        tbl[kind][key] = { id, rev, plan: rev, rep: body.status === "done" || Number(body.sprayedL) > 0 ? rev : 0, deleted: del, data: body };
+        applied.push({ id, rev });
+        return;
+      }
+      if (del || kind !== "works") {
+        if (cur.rev > base) conflicts.push({ id, rev: cur.rev, deleted: cur.deleted, data: cur.data });
+        else {
+          const rev = ++seq;
+          Object.assign(cur, { rev, plan: rev, rep: del ? cur.rep : rev, deleted: del, data: del ? cur.data : body });
+          applied.push({ id, rev });
+        }
+        return;
+      }
+      const pt = touch.includes("plan"), rt = touch.includes("report");
+      const pc = pt && (cur.plan > base || (cur.deleted && cur.rev > base));
+      const rc = rt && (cur.rep > base || (cur.deleted && cur.rev > base));
+      let nd = cur.data;
+      if (pt && !pc) nd = { ...pick(body, k => !REP.includes(k)), ...pick(nd, k => REP.includes(k)) };
+      if (rt && !rc) nd = { ...pick(nd, k => !REP.includes(k)), ...pick(body, k => REP.includes(k)) };
+      if ((pt && !pc) || (rt && !rc)) {
+        const rev = ++seq;
+        Object.assign(cur, { data: nd, deleted: false, rev, plan: pt && !pc ? rev : cur.plan, rep: rt && !rc ? rev : cur.rep });
+        applied.push({ id, rev });
+      }
+      if (pc || rc) conflicts.push({ id, rev: cur.rev, deleted: false, data: nd });
+    });
+    return { ok: true, applied, conflicts, skipped: 0 };
+  };
+  const fetchFn = async (url, init) => {
+    const path = url.replace(t.SB_URL, "");
+    const auth = (init.headers && init.headers.Authorization) || "";
+    const uid = auth.startsWith("Bearer tok-") ? auth.slice(11) : null;
+    const args = init.body ? JSON.parse(init.body) : {};
+    if (path === "/auth/v1/signup") { users++; return res(200, { access_token: "tok-u" + users, refresh_token: "r" + users, expires_in: 3600, user: { id: "u" + users } }); }
+    if (!uid) return res(401, { message: "JWT" });
+    if (path === "/rest/v1/rpc/tm_join") { members.add(uid + "|" + args.p_team); return res(200, { ok: true }); }
+    const member = team => members.has(uid + "|" + team);
+    if (path === "/rest/v1/rpc/tm_push") return member(args.p_team) ? res(200, push(uid, args.p_kind, args.p_team, args.p_items)) : res(403, { code: "42501", message: "not a member" });
+    if (path === "/rest/v1/rpc/tm_pull") {
+      if (!member(args.p_team)) return res(403, { code: "42501", message: "not a member" });
+      const out = { ok: true, cursor: args.p_since, more: false };
+      ["fields", "works", "chems"].forEach(k => {
+        out[k] = Object.keys(tbl[k]).filter(key => key.startsWith(args.p_team + "|")).map(key => tbl[k][key]).filter(r => r.rev > args.p_since)
+          .map(r => ({ id: r.id, rev: r.rev, deleted: r.deleted, data: r.data }));
+        out[k].forEach(r => { out.cursor = Math.max(out.cursor, r.rev); });
+      });
+      return res(200, out);
+    }
+    if (path.startsWith("/rest/v1/tm_works?")) {
+      return res(200, Object.values(tbl.works).filter(r => !r.deleted).map(r => ({ id: r.id, data: r.data })));
+    }
+    return res(404, { message: "no route " + path });
+  };
+  return { fetchFn, tbl, members };
+};
+const memStore = () => {
+  const m = new Map();
+  return { getItem: k => m.has(k) ? m.get(k) : null, setItem: (k, v) => m.set(k, String(v)), removeItem: k => m.delete(k), m };
+};
+// 端末1台ぶん。local は手元の作業一覧(取り込み側の代わりに、受け取った行を keepLocalEdit で反映する)
+const device = (srv, name) => {
+  const store = memStore();
+  const local = new Map();
+  const be = t.makeSbBackend({ url: t.SB_URL, key: t.SB_KEY, fetchFn: srv.fetchFn, store, readLocal: () => local });
+  const call = b => be.call({ team: "T", by: name, deviceId: name, ...b });
+  const pull = async () => {
+    const j = await call({ type: "pull" });
+    let n = 0;
+    (j.works || []).forEach(inc => {
+      const old = local.get(String(inc.id));
+      if (old && t.keepLocalEdit(old.updatedAt, inc.updatedAt)) return;
+      if (inc.deleted) { local.delete(String(inc.id)); n++; return; }
+      local.set(String(inc.id), { ...inc, pushedAt: inc.updatedAt });
+      n++;
+    });
+    return { j, n };
+  };
+  const edit = (id, patch, at) => {
+    const w = { ...(local.get(id) || { id, workDate: "2026-06-01", fieldId: 1, status: "planned", chems: [], sprayedL: 0, by: "" }), ...patch, updatedAt: at };
+    delete w.deleted;
+    local.set(id, w);
+  };
+  const push = async () => {
+    const pend = [...local.values()].filter(w => w.updatedAt !== w.pushedAt);
+    const items = pend.map(w => { const o = { ...w }; delete o.pushedAt; return o; });
+    const j = await call({ type: "pushWorks", items });
+    if (j && j.ok) pend.forEach(w => { local.get(w.id).pushedAt = w.updatedAt; });
+    return j;
+  };
+  return { store, local, call, pull, edit, push };
+};
+const sbAsync = async () => {
+  const srv = fakeSupabase();
+  const A = device(srv, "A"), B = device(srv, "B");
+  // A が予定を作って送り、B が受け取る
+  A.edit("w1", { chems: [{ name: "X" }], status: "mixed" }, "2026-06-01T09:00:00Z");
+  const p1 = await A.push();
+  eq("SB送受 送信は GAS と同じ形", [p1.ok, p1.ledgerAdded, p1.conflicts], [true, 0, 0]);
+  eq("SB送受 参加してから送る", srv.members.has("u1|T"), true);
+  await B.pull();
+  eq("SB送受 B が受け取る", B.local.get("w1").chems[0].name, "X");
+  // B の時計が A より遅れていても、B の編集は A に届く(GAS では黙って負けていた)
+  B.edit("w1", { memo: "B" }, "2026-06-01T08:00:00Z");
+  await B.push();
+  await A.pull();
+  eq("SB送受 時計が遅れた端末の編集も届く", A.local.get("w1").memo, "B");
+  // 事務所(A)で予定を直し、現場(B)で散布済にする。重なっても両方残る
+  A.edit("w1", { memo: "A2" }, "2026-06-01T10:00:00Z");
+  B.edit("w1", { status: "done", sprayedL: 30, by: "B" }, "2026-06-01T10:01:00Z");
+  const pa = await A.push();
+  const pb = await B.push();
+  eq("SB送受 予定と実績は別の欄なので重ならない", [pa.conflicts, pb.conflicts], [0, 0]);
+  const s = srv.tbl.works["T|w1"].data;
+  eq("SB送受 サーバーに両方の編集", [s.memo, s.status, s.sprayedL], ["A2", "done", 30]);
+  await A.pull(); await B.pull();
+  eq("SB送受 A にも実績が届く", A.local.get("w1").status, "done");
+  eq("SB送受 B にも予定が届く(一部だけ送った行の戻りを取り込む)", B.local.get("w1").memo, "A2");
+  // 同じ欄を両方が直すと、後から送ったほうが conflicts になり、サーバーの内容に合わせる
+  A.edit("w1", { memo: "A3" }, "2026-06-01T11:00:00Z");
+  B.edit("w1", { memo: "B3" }, "2026-06-01T12:00:00Z");
+  await A.push();
+  const pb2 = await B.push();
+  eq("SB送受 同じ欄の重なりは conflicts", pb2.conflicts, 1);
+  eq("SB送受 サーバーは先に送ったほう", srv.tbl.works["T|w1"].data.memo, "A3");
+  await B.pull();
+  eq("SB送受 重なった端末は次の受信でサーバーに合わせる", B.local.get("w1").memo, "A3");
+  // まだ送っていない編集は、受信で消さない
+  A.edit("w1", { memo: "A4" }, "2026-06-01T13:00:00Z");
+  await A.push();
+  B.edit("w1", { chems: [] }, "2026-06-01T13:30:00Z");
+  const r = await B.pull();
+  eq("SB送受 未送信の編集は受信で上書きしない", B.local.get("w1").chems.length, 0);
+  eq("SB送受 その行は渡さない", r.j.works.filter(x => x.id === "w1").length, 0);
+  const pb3 = await B.push();
+  eq("SB送受 送ったときに重なりとして返る", pb3.conflicts, 1);
+  // 削除は墓標で伝わる
+  await B.pull();
+  const tomb = { id: "w1", fieldId: 0, workDate: "", status: "planned", deleted: true, updatedAt: "2026-06-01T14:00:00Z" };
+  A.local.delete("w1");
+  await A.pull(); // 自分の変更以外で新しいものは無い
+  const pd = await A.call({ type: "pushWorks", items: [tomb] });
+  eq("SB送受 削除の送信", [pd.ok, pd.conflicts], [true, 0]);
+  await B.pull();
+  eq("SB送受 削除が B に届く", B.local.has("w1"), false);
+  // 進捗マップ用の読み取り。消した行は出ない
+  A.edit("w2", { status: "done", sprayedL: 12, reportAreaA: 30, by: "A", reportedAt: "2026-06-01T15:00:00Z" }, "2026-06-01T15:00:00Z");
+  await A.push();
+  const pg = await A.call({ type: "progress", from: "2026-06-01", to: "2026-06-01" });
+  eq("SB送受 進捗は GAS と同じ形", pg.items.map(x => [x.id, x.status, x.sprayedL, x.areaA, x.at]), [["w2", "done", 12, 30, "2026-06-01"]]);
+  // 台帳・丸ごと保存は GAS だけ
+  const lc = await A.call({ type: "ledgerCheck" });
+  eq("SB送受 GAS だけの機能は使えないと返す", lc.ok, false);
+  // 通信できないときは null(GAS と同じく、呼び出し側が「通信」扱いにする)
+  const off = t.makeSbBackend({ url: t.SB_URL, key: t.SB_KEY, fetchFn: () => Promise.reject(new Error("offline")), store: memStore() });
+  eq("SB送受 圏外は null", await off.call({ type: "pull", team: "T" }), null);
+  // 匿名ログインが無効なときは、直し方を返す
+  const noAnon = t.makeSbBackend({ url: t.SB_URL, key: t.SB_KEY, fetchFn: async () => ({ status: 422, text: async () => JSON.stringify({ error_code: "anonymous_provider_disabled" }) }), store: memStore() });
+  const na = await noAnon.call({ type: "pull", team: "T" });
+  eq("SB送受 匿名ログイン無効の案内", na.ok === false && na.error.indexOf("Allow anonymous sign-ins") >= 0, true);
+  // 同時に呼ばれてもログインは1回
+  const srv2 = fakeSupabase();
+  const C = device(srv2, "C");
+  await Promise.all([C.call({ type: "pull" }), C.call({ type: "pull" }), C.call({ type: "ping" })]);
+  eq("SB送受 同時に呼んでも匿名ユーザーは1人", [...srv2.members].length, 1);
+};
+
 // ── 結果 ─────────────────────────────────────────────
+const finish = () => {
 console.log("");
 if (fails.length === 0) {
   console.log("  ✓ " + pass + " 件すべて成功");
@@ -2911,3 +3119,5 @@ if (fails.length === 0) {
 console.log("  ✓ 成功 " + pass + " 件 ／ ✗ 失敗 " + fails.length + " 件\n");
 fails.forEach((f, i) => console.log("  " + (i + 1) + ". " + f + "\n"));
 process.exit(1);
+};
+sbAsync().then(finish, e => { fails.push("SB送受 例外 " + (e && e.stack || e)); finish(); });
