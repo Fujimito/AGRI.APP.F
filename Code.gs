@@ -1745,3 +1745,38 @@ function json_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj))
     .setMimeType(ContentService.MimeType.JSON);
 }
+
+// ══════════ Supabase の一時停止を防ぐ(v9.53・移行の段階5) ══════════
+// Supabase の無料プランは、しばらく使われないとプロジェクトが一時停止する。
+// シーズンオフで誰もアプリを開かない時期に止まらないよう、毎日1回だけ問い合わせる。
+// 呼ぶのはデータに触れない tm_ping(時刻を返すだけ)。鍵は公開用(アプリにも入っているもの)。
+//
+// 【使い方】Apps Script のエディタで関数「installSupabaseKeepAlive」を選んで ▶実行 を1回押す。
+//   初回は権限の確認が出る(外部への接続・トリガーの管理)。許可すると毎日 4時台に動く。
+//   止めるときは関数「removeSupabaseKeepAlive」を実行する。
+const SB_PING_URL = "https://iyssfgchyczietfbnuqy.supabase.co/rest/v1/rpc/tm_ping";
+const SB_PING_KEY = "sb_publishable_f9CLojC9XaAzoke8Z2KpKg_nG_CY42w";
+function keepSupabaseAlive() {
+  const res = UrlFetchApp.fetch(SB_PING_URL, {
+    method: "post",
+    contentType: "application/json",
+    headers: { apikey: SB_PING_KEY, Authorization: "Bearer " + SB_PING_KEY },
+    payload: "{}",
+    muteHttpExceptions: true,
+  });
+  const code = res.getResponseCode();
+  // 失敗はトリガーの実行履歴に残す(例外にすると Google から失敗の通知メールが届く)
+  if (code !== 200) throw new Error("Supabase ping failed: HTTP " + code + " " + String(res.getContentText()).slice(0, 200));
+  return res.getContentText();
+}
+function installSupabaseKeepAlive() {
+  removeSupabaseKeepAlive();
+  ScriptApp.newTrigger("keepSupabaseAlive").timeBased().everyDays(1).atHour(4).create();
+  // 入れたその場で1回呼んで、つながることを確かめる
+  return keepSupabaseAlive();
+}
+function removeSupabaseKeepAlive() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === "keepSupabaseAlive") ScriptApp.deleteTrigger(t);
+  });
+}
