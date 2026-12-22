@@ -15,7 +15,7 @@ const {
 
 // 表示用のアプリ版数。更新を配布するときは sw.js の CACHE_VERSION も同じ番号に上げる
 // (キャッシュが切り替わらないと、画面の版数だけ新しくなって中身が古いままになる)
-const APP_VERSION = "v9.57";
+const APP_VERSION = "v9.58";
 // 地図ラベル(LeafletのTooltipはHTML文字列として解釈されるため、
 // 圃場名・作物名に記号が含まれてもタグとして実行されないようエスケープする)
 function escapeHtml(s) {
@@ -4971,6 +4971,237 @@ function WorkTab(p) {
   const rateTotal = rateTargets.reduce((s, w) => s + plannedLFromArea(p.resolveWork(w).areaA, rateNum), 0);
   // 実績の一括入力の対象:散布済にしたが実散布量がまだ空で、面積が入っている圃場
   const bulkTargets = dayList.filter(w => w.reported && !(parseFloat(w.sprayedL) > 0) && parseFloat(p.resolveWork(w).areaA) > 0);
+  // ── 準備の手順(v9.58) ──
+  // 現場で圃場を登録したあと、次にどこを入れるのかが分かりにくかった。
+  // 登録欄を ①圃場 → ②薬剤 → ③投下量 → ④予定を共有 の順に並べ、
+  // 1つ済ませたら次の手順を開く(B)。上には、まだ済んでいない手順を1つだけ出す(D)。
+  // 次の手順を開くのは、ボタンで済ませたときだけ。入力の途中や、あとから直したときに
+  // 勝手に次へ飛ばない(倍率を「1000」と打つ途中の「1」で投下量へ移ったりしない)
+  const PREP_STEPS = ["fields", "chems", "rate", "share"];
+  // null = 自動(まだ済んでいない最初の手順を開く) / "none" = 全部畳む / それ以外 = その手順
+  const [openStep, setOpenStep] = useState(null);
+  useEffect(() => {
+    setOpenStep(null);
+  }, [p.workDate]);
+  // 「この日は投下量を使わない」。日付を覚える(次の日には効かない)
+  const [rateSkip, setRateSkipState] = useState(() => {
+    try {
+      return localStorage.getItem("tankmix:rateskip") || "";
+    } catch (e) {
+      return "";
+    }
+  });
+  const setRateSkip = d => {
+    setRateSkipState(d);
+    try {
+      if (d) localStorage.setItem("tankmix:rateskip", d);else localStorage.removeItem("tankmix:rateskip");
+    } catch (e) {/* 覚えられなくても、この画面の間は効く */}
+  };
+  const chemsReady = (p.validDayChems || []).length > 0;
+  const prepOk = {
+    fields: dayList.length > 0,
+    chems: chemsReady,
+    rate: dayList.length > 0 && (!needsRateWarning || rateSkip === p.workDate),
+    share: dayList.length > 0 && planPending === 0
+  };
+  const nextPrep = PREP_STEPS.find(k => !prepOk[k]) || null;
+  const curStep = openStep === null ? nextPrep || "none" : openStep;
+  // 開いた手順はその場で固定する。固定しないと、1枚目の圃場を足した途端に
+  // ①が「済み」になって②へ移ってしまい、2枚目以降を足せない
+  useEffect(() => {
+    if (openStep === null) setOpenStep(nextPrep || "none");
+  }, [openStep, nextPrep]);
+  const scrollToStep = k => setTimeout(() => {
+    const el = document.getElementById("prep-" + k);
+    if (el && el.scrollIntoView) el.scrollIntoView({
+      behavior: "smooth",
+      block: "start"
+    });
+  }, 60);
+  // 手順 from を済ませたあと、その先でまだ済んでいない手順を開く。無ければ畳む。
+  // 済んだかどうかはこの描画の時点の値で見るので、いま済ませた手順(from)より後ろだけを探す
+  const goNext = from => {
+    const k = PREP_STEPS.slice(PREP_STEPS.indexOf(from) + 1).find(x => !prepOk[x]);
+    setOpenStep(k || "none");
+    if (k) scrollToStep(k);
+  };
+  const openStepAt = k => {
+    setPrepOpen(true);
+    setOpenStep(k);
+    scrollToStep(k);
+  };
+  const sharePlan = async () => {
+    const ok = await p.pushPlan();
+    if (ok) {
+      setOpenStep("none");
+      setPrepOpen(false);
+    }
+  };
+  const stepCircle = (no, state) => React.createElement("span", {
+    style: {
+      ...S.stepNo,
+      background: state === "ok" ? "#2E7D4F" : state === "next" ? "#B7791F" : "#B9C4B4"
+    },
+    "aria-hidden": "true"
+  }, state === "ok" ? "✓" : no);
+  const stepHead = (k, no, title, summary) => {
+    const open = curStep === k;
+    const state = prepOk[k] ? "ok" : k === nextPrep ? "next" : "";
+    return React.createElement("button", {
+      type: "button",
+      id: "prep-" + k,
+      onClick: () => setOpenStep(open ? "none" : k),
+      "aria-expanded": open,
+      style: S.stepHead
+    }, stepCircle(no, state), React.createElement("span", {
+      style: {
+        flex: 1,
+        minWidth: 0
+      }
+    }, React.createElement("span", {
+      style: S.stepTitle
+    }, title), React.createElement("span", {
+      style: S.stepSummary
+    }, summary)), state === "next" && React.createElement("span", {
+      style: S.stepNextBadge
+    }, "次はここ"), React.createElement("span", {
+      style: {
+        color: "#8A9A86",
+        fontSize: 12
+      },
+      "aria-hidden": "true"
+    }, open ? "▴" : "▾"));
+  };
+  // ① の中で、この日に入れた圃場を上にまとめて見せる(全圃場の一覧の中から探さなくてよい)
+  const dayRoster = () => dayList.length === 0 ? null : React.createElement("div", {
+    style: S.rosterBox
+  }, React.createElement("div", {
+    style: S.smallLabel
+  }, "この日の圃場(", dayList.length, ")"), React.createElement("div", {
+    style: S.rosterList
+  }, dayList.map((w, i) => {
+    const f = p.resolveWork(w);
+    return React.createElement("span", {
+      key: w.id,
+      style: S.rosterChip,
+      className: "num"
+    }, i + 1, ". ", f.name || "(名前不明)", w.reported ? " ✓" : "", !w.reported && React.createElement("button", {
+      onClick: () => p.removeWork(w.id),
+      style: S.rosterX,
+      "aria-label": (f.name || "") + "をこの日から外す"
+    }, "✕"));
+  })), React.createElement("button", {
+    // v8.76: 全部やり直したいときの入口。v9.58 で検索欄の上から、この一覧の下へ移した
+    // (検索しようとして押しやすい場所にあった)
+    onClick: deleteAllToday,
+    style: {
+      ...S.linkBtn,
+      color: "#A33A26",
+      marginTop: 8
+    }
+  }, "🗑 この日をすべて外す(" + dayList.length + "件)"));
+  // ② を開かずに済ませる近道。前回と同じ薬液、または「この薬剤で次へ」
+  const chemQuick = () => {
+    if (dayChemsOpen) return null;
+    if (chemsReady) return React.createElement("button", {
+      onClick: () => goNext("chems"),
+      style: {
+        ...S.secondaryBtn,
+        width: "100%",
+        marginTop: 8
+      }
+    }, "この薬剤で次へ →");
+    if (p.lastMix && p.lastMix.length > 0) return React.createElement("button", {
+      onClick: () => {
+        p.fillDayChems(p.lastMix);
+        goNext("chems");
+      },
+      style: {
+        ...S.applyChemBtn,
+        marginTop: 8
+      }
+    }, "↩ 前回と同じ(", p.lastMix.map(c => (c.name || "無名") + " " + c.ratio + "倍").join("・"), ")");
+    return null;
+  };
+  // 上に出す「次はここ」。済んでいない手順を1つだけ出す(D)。
+  // 登録欄を開いている間の ①〜④ は、欄の中の「次はここ」と同じなので出さない
+  const sprayLeft = pendingDayList.length;
+  const guide = (() => {
+    const nf = n => n + "圃場";
+    // 散布まで済んだ日(過去の日など)は、準備の手順を問わない
+    if (dayList.length > 0 && sprayLeft === 0) {
+      if (resultPending > 0) return {
+        no: "⑥",
+        text: "実績が未送信です(" + resultPending + "件)",
+        acts: [["☁ 送信する", () => p.pushResults(), true]]
+      };
+      return {
+        no: "✓",
+        done: true,
+        text: "この日の作業はすべて送信済みです"
+      };
+    }
+    if (!prepOk.fields) return {
+      prep: true,
+      no: "①",
+      text: "この日に回る圃場を登録しましょう",
+      acts: [["圃場を選ぶ", () => openStepAt("fields"), true]]
+    };
+    if (!prepOk.chems) return {
+      prep: true,
+      no: "②",
+      text: "薬剤が未入力です",
+      acts: [["入力する", () => openStepAt("chems"), true]].concat(p.lastMix && p.lastMix.length > 0 ? [["↩ 前回と同じ", () => p.fillDayChems(p.lastMix)]] : [])
+    };
+    if (!prepOk.rate) return {
+      prep: true,
+      no: "③",
+      text: "投下量(L/10a)が未入力です(" + nf(pendingDayList.filter(w => !(parseFloat(w.plannedL) > 0)).length) + ")",
+      acts: [["入力する", () => openStepAt("rate"), true], ["使わない", () => setRateSkip(p.workDate)]]
+    };
+    if (!prepOk.share) return {
+      prep: true,
+      no: "④",
+      text: "予定をチームに共有しましょう(未共有 " + planPending + "件)",
+      acts: [["☁ 共有する", sharePlan, true]]
+    };
+    return {
+      no: "⑤",
+      text: "準備OK。作業圃場で散布済をつけます(あと" + nf(sprayLeft) + ")" + (resultPending > 0 ? "／実績の未送信 " + resultPending + "件" : ""),
+      acts: [["作業圃場を開く", () => setWorkScreen("field"), true]].concat(resultPending > 0 ? [["☁ 実績を送信", () => p.pushResults()]] : [])
+    };
+  })();
+  const guideBanner = () => {
+    if (guide.prep && prepOpen) return null;
+    return React.createElement("div", {
+      style: {
+        ...S.guideBox,
+        ...(guide.done ? S.guideDone : {})
+      },
+      role: "status"
+    }, React.createElement("span", {
+      style: {
+        ...S.stepNo,
+        background: guide.done ? "#2E7D4F" : "#B7791F"
+      },
+      "aria-hidden": "true"
+    }, guide.no), React.createElement("span", {
+      style: S.guideText
+    }, guide.text), (guide.acts || []).length > 0 && React.createElement("span", {
+      style: S.guideActs
+    }, guide.acts.map(a => React.createElement("button", {
+      key: a[0],
+      onClick: a[1],
+      disabled: p.syncing,
+      style: a[2] ? {
+        ...S.smallPrimary,
+        padding: "9px 14px"
+      } : {
+        ...S.smallSecondary,
+        padding: "9px 12px"
+      }
+    }, a[0]))));
+  };
   const openReport = w => {
     const f = p.resolveWork(w);
     setReportingId(w.id);
@@ -5004,8 +5235,6 @@ function WorkTab(p) {
     if (dayList.length === 0) return;
     if (!confirm(dateLabel(p.workDate) + "の作業リスト" + dayList.length + "件をすべて外します。\n\n(圃場マスタには残ります。実績を入力済みの記録も消えます)\nこの操作は取り消せません。よろしいですか？")) return;
     p.removeWorks(dayList.map(w => w.id));
-    setSelected([]);
-    setSelMode("none");
   };
   const startEditField = w => {
     const f = p.resolveWork(w);
@@ -5186,10 +5415,7 @@ function WorkTab(p) {
   // 作業一覧向けの部品は、進捗地図のときは出さない。地図を見たいときに
   // 地図が画面の下半分へ押し出されていた。投下量の警告も、直す先の
   // 「今日の準備」が一覧側にしかないので揃える。
-  needsRateWarning &&/*#__PURE__*/React.createElement("div", {
-    style: S.rateWarnBand,
-    className: "no-print"
-  }, /*#__PURE__*/React.createElement("span", null, "⚠"), /*#__PURE__*/React.createElement("span", null, "本日の投下量(L/10a)が未入力の圃場があります。下の欄に入力して「面積から一括計算」を押してください。")), 
+  guideBanner(), 
 /*#__PURE__*/React.createElement(WorkProgress, {
     total: dayList.length,
     done: dayList.length - pendingDayList.length,
@@ -5208,86 +5434,109 @@ function WorkTab(p) {
   // 1度決めるだけなので、畳んでおけば地図を狭めない。
   // 以前は一覧側にだけあり、投下量を入れるためだけに地図を閉じていた。
   collapsibleHead("本日の作業圃場登録", prepOpen, () => setPrepOpen(!prepOpen)), prepOpen && /*#__PURE__*/React.createElement(React.Fragment, null,
-  // v9.41: 予定共有ボタン。ここで登録した「本日の作業圃場」を他の端末へ配る。
-  // 実績送信(散布後)とは別のボタンにして、作業前後で押すものを分ける。
-  dayList.length > 0 && /*#__PURE__*/React.createElement("div", {
+  stepHead("fields", "①", "圃場", dayList.length > 0 ? dayList.length + "圃場 ・ " + dispArea(sumArea, p.areaUnitKey) + " " + areaSuffix(p.areaUnitKey) : "未登録"),
+  curStep === "fields" && React.createElement("div", {
+    style: S.stepBody
+  }, dayRoster(), React.createElement("div", {
     style: {
-      marginBottom: 10
-    },
-    className: "no-print"
-  }, /*#__PURE__*/React.createElement("button", {
-    onClick: () => p.pushPlan(),
-    disabled: p.syncing || planPending === 0 || !p.gasUrl,
+      ...S.prepBlock,
+      marginTop: dayList.length > 0 ? 14 : 0
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: S.cardLabel
+  }, dayList.length > 0 ? "圃場を追加" : "この日に回る圃場を選ぶ"), /*#__PURE__*/React.createElement(React.Fragment, null, (p.areas || []).length > 0 && /*#__PURE__*/React.createElement("select", {
+    // v9.43: 地区の絞り込みをチップからプルダウンに変更。地区が増えると
+    // チップが何行にも折り返して見づらいので、1行に畳めるプルダウンにした。
+    value: activeZone,
+    onChange: e => setZoneFilter(e.target.value),
+    style: {
+      ...S.formSelect,
+      width: "100%",
+      maxWidth: "none",
+      marginBottom: 8,
+      fontWeight: 700
+    }
+  }, /*#__PURE__*/React.createElement("option", {
+    value: ""
+  }, "すべての地区"), p.areas.map(a => /*#__PURE__*/React.createElement("option", {
+    key: a,
+    value: a
+  }, a))), p.carryOverCount > 0 && /*#__PURE__*/React.createElement("button", {
+    // 170圃場を1日で回りきれないときの入口。前の日にやり残した圃場だけを
+    // 今日のリストへ入れる。地図では前の日に済ませた圃場が青で出るので、
+    // 赤(今日やる)と見分けが付く
+    onClick: p.carryOverWorks,
+    style: {
+      ...S.smallPrimary,
+      width: "100%",
+      marginBottom: 8,
+      background: "#2F6FA8"
+    }
+  }, "↩ 直近", PROGRESS_CARRY_DAYS, "日のやり残し ", p.carryOverCount, "圃場を引き継ぐ"), activeZone && results.length > 0 && /*#__PURE__*/React.createElement("button", {
+    onClick: () => p.addWorks(results.map(f => f.id)),
+    style: {
+      ...S.smallPrimary,
+      width: "100%",
+      marginBottom: 8
+    }
+  }, "＋ 「", activeZone, "」の", results.length, "圃場をまとめて追加"), p.fields.length === 0 ? /*#__PURE__*/React.createElement("p", {
+    style: S.empty
+  }, "まだ圃場が登録されていません。", /*#__PURE__*/React.createElement("br", null), "「🗺圃場登録・圃場一覧」タブの地図で囲んで登録してください。") : /*#__PURE__*/React.createElement(React.Fragment, null, p.fields.length > 4 && /*#__PURE__*/React.createElement("input", {
+    value: query,
+    placeholder: "🔍 圃場名・作物名で検索",
+    onChange: e => setQuery(e.target.value),
+    style: S.fieldInput
+  }), query.trim() && results.length === 0 && /*#__PURE__*/React.createElement("p", {
+    style: {
+      ...S.memoLine,
+      marginTop: 10
+    }
+  }, "該当する圃場がありません。"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 8,
+      maxHeight: 320,
+      overflowY: "auto"
+    }
+  }, results.map(f => {
+    const ord = orderInToday(f.id);
+    return /*#__PURE__*/React.createElement("div", {
+      key: f.id,
+      style: S.listItem
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        flex: 1,
+        minWidth: 0
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      style: S.listTitle
+    }, f.name, f.crop ? "(" + f.crop + ")" : ""), /*#__PURE__*/React.createElement("div", {
+      style: S.listSub,
+      className: "num"
+    }, f.areaA ? dispArea(f.areaA, p.areaUnitKey) + " " + areaSuffix(p.areaUnitKey) : "面積未定")), ord > 0 ? /*#__PURE__*/React.createElement("span", {
+      style: S.orderBadge,
+      className: "num"
+    }, "この日の ", ord, "番目") : /*#__PURE__*/React.createElement("button", {
+      onClick: () => p.addWork(f.id),
+      style: S.smallPrimary
+    }, "＋この日へ"));
+  })), /*#__PURE__*/React.createElement("p", {
+    style: {
+      ...S.note,
+      marginTop: 8
+    }
+  }, "タップした順に追加されます。地区を選ぶとまとめて追加できます。")))), dayList.length > 0 && React.createElement("button", {
+    onClick: () => goNext("fields"),
     style: {
       ...S.smallPrimary,
       width: "100%",
       padding: "13px 0",
-      background: "#2F6FA8",
-      borderColor: "#24567F",
-      opacity: p.syncing || planPending === 0 || !p.gasUrl ? 0.4 : 1
+      marginTop: 12
     }
-  }, p.syncing ? "送信中…" : !p.gasUrl ? "☁ 送信先が未設定です" : planPending === 0 ? "☁ 共有していない予定はありません" : "☁ 作業予定を共有(未共有 " + planPending + "件)"), /*#__PURE__*/React.createElement("p", {
-    style: {
-      ...S.note,
-      marginTop: 4
-    }
-  }, "この日に登録した圃場(予定)を他の端末へ共有します。散布後の実績は、下の地図/一覧の「☁ 実績を送信」から送ります。")), dayList.length > 0 && /*#__PURE__*/React.createElement("div", {
-    style: S.rateBox
-  }, /*#__PURE__*/React.createElement("div", {
-    style: S.smallLabel
-  }, "本日の散布投下量から予定薬液量をまとめて計算"), /*#__PURE__*/React.createElement("div", {
-    style: {
-      display: "flex",
-      alignItems: "center",
-      gap: 8,
-      marginTop: 8
-    }
-  }, /*#__PURE__*/React.createElement("div", {
-    style: S.inline
-  }, /*#__PURE__*/React.createElement("input", {
-    type: "number",
-    inputMode: "decimal",
-    min: "0",
-    placeholder: "10a",
-    value: ratePerDay,
-    onChange: e => setRatePerDay(e.target.value),
-    style: {
-      ...S.midInput,
-      width: 110
-    },
-    className: "num"
-  }), /*#__PURE__*/React.createElement("span", {
-    style: S.midUnit
-  }, "L/10a")), /*#__PURE__*/React.createElement("button", {
-    onClick: () => {
-      p.applyRatePerDay(ratePerDay);
-    },
-    disabled: !(parseFloat(ratePerDay) > 0),
-    style: {
-      ...S.smallPrimary,
-      padding: "13px 16px",
-      opacity: parseFloat(ratePerDay) > 0 ? 1 : 0.4
-    }
-  }, "面積から一括計算")), /*#__PURE__*/React.createElement("button", {
-    onClick: () => {
-      p.bulkReportFromRate(ratePerDay);
-    },
-    disabled: !(parseFloat(ratePerDay) > 0) || bulkTargets.length === 0,
-    style: {
-      ...S.smallPrimary,
-      width: "100%",
-      padding: "13px 16px",
-      marginTop: 8,
-      background: "#B7791F",
-      borderColor: "#8A5108",
-      opacity: parseFloat(ratePerDay) > 0 && bulkTargets.length > 0 ? 1 : 0.4
-    }
-  }, "✓ 投下量から実績を一括入力(", bulkTargets.length, "圃場)"), /*#__PURE__*/React.createElement("div", {
-    style: S.rateHint
-  }, "実績は「散布済」にチェックを入れた圃場のうち、実散布量がまだ空のものだけに入ります(手で入れた値は上書きしません)。"), parseFloat(ratePerDay) > 0 && /*#__PURE__*/React.createElement("div", {
-    style: S.rateHint,
-    className: "num"
-  }, "対象 ", rateTargets.length, "圃場 ／ 合計 ", fmt(rateArea, 2), "a → ", fmt(rateTotal, 2), "L", rateSkipReported > 0 || rateSkipNoArea > 0 ? "(" + [rateSkipReported > 0 ? "実績入力済み " + rateSkipReported + "圃場は上書きしません" : "", rateSkipNoArea > 0 ? "面積未入力 " + rateSkipNoArea + "圃場は対象外です" : ""].filter(Boolean).join(" ／ ") + ")" : "")), dayList.length > 0 && /*#__PURE__*/React.createElement("div", {
+  }, "圃場の追加を終えて次へ →")),
+  stepHead("chems", "②", "薬剤", chemsReady ? p.validDayChems.map(c => c.name + " " + c.ratio + "倍").join(" ／ ") : "未入力"),
+  curStep === "chems" && React.createElement("div", {
+    style: S.stepBody
+  }, React.createElement("div", {
     style: S.prepBlock
   }, /*#__PURE__*/React.createElement("div", {
     style: {
@@ -5299,7 +5548,7 @@ function WorkTab(p) {
     }
   }, /*#__PURE__*/React.createElement("div", {
     style: S.cardLabel
-  }, "この日に使用した薬剤(", p.dayChems.length, "件)"), dayChemsOpen && p.dayChems.length > 0 && /*#__PURE__*/React.createElement("button", {
+  }, "薬剤名と希釈倍率"), dayChemsOpen && p.dayChems.length > 0 && /*#__PURE__*/React.createElement("button", {
     onClick: () => {
       if (confirm("この日の薬剤欄をすべて消しますか？\n(実績を入れて記録済みの薬剤は消えません)")) p.clearDayChems();
     },
@@ -5309,7 +5558,7 @@ function WorkTab(p) {
       ...S.note,
       marginTop: 4
     }
-  }, "この日に使う薬剤(薬剤名と希釈倍率)を入力します。実績を入れた圃場に、その日の薬液がそのまま記録されます。") : /*#__PURE__*/React.createElement("div", {
+  }, "実績を入れた圃場に、この薬液がそのまま記録されます。") : /*#__PURE__*/React.createElement("div", {
     style: S.dayChemSummary,
     className: "num"
   }, p.dayChems.map(c => (c.name || "(無名)") + (c.ratio ? " " + c.ratio + "倍" : "")).join(" ／ ")), /*#__PURE__*/React.createElement("button", {
@@ -5320,7 +5569,7 @@ function WorkTab(p) {
       marginTop: 10,
       padding: "13px 0"
     }
-  }, p.dayChems.length === 0 ? "＋ この日の薬剤を入力" : "✎ この日の薬剤を編集")), dayChemsOpen && /*#__PURE__*/React.createElement("div", {
+  }, p.dayChems.length === 0 ? "＋ この日の薬剤を入力" : "✎ この日の薬剤を編集"), chemQuick()), dayChemsOpen && /*#__PURE__*/React.createElement("div", {
     style: {
       marginTop: 6
     }
@@ -5431,14 +5680,22 @@ function WorkTab(p) {
   }, /*#__PURE__*/React.createElement("div", {
     style: S.smallLabel
   }, "よく使う組み合わせから読み込む"), p.lastMix && p.lastMix.length > 0 && /*#__PURE__*/React.createElement("button", {
-    onClick: () => p.fillDayChems(p.lastMix),
+    onClick: () => {
+      p.fillDayChems(p.lastMix);
+      setDayChemsOpen(false);
+      goNext("chems");
+    },
     style: {
       ...S.applyChemBtn,
       marginTop: 6
     }
   }, "↩ 前回と同じ薬液（", p.lastMix.map(c => (c.name || "無名") + " " + c.ratio + "倍").join("・"), "）"), p.presets.map(pr => /*#__PURE__*/React.createElement("button", {
     key: pr.id,
-    onClick: () => p.fillDayChems(pr.chems),
+    onClick: () => {
+      p.fillDayChems(pr.chems);
+      setDayChemsOpen(false);
+      goNext("chems");
+    },
     style: {
       ...S.applyChemBtn,
       marginTop: 6
@@ -5448,107 +5705,101 @@ function WorkTab(p) {
     // 巻き添えで無くなっていた(v9.33)。v9.33 で戻したときに
     // dayChemsOpen の外へ出てしまい、常に出るのに押しても何も起きない
     // ボタンになっていた(v9.37)。開いているときだけ出す
-    onClick: () => setDayChemsOpen(false),
+    onClick: () => {
+      setDayChemsOpen(false);
+      if (chemsReady) goNext("chems");
+    },
     style: {
       ...S.secondaryBtn,
       width: "100%",
       marginTop: 12
     }
-  }, "閉じる"))),/*#__PURE__*/React.createElement("div", {
-    style: S.prepBlock
+  }, chemsReady ? "決定して次へ →" : "閉じる")))),
+  stepHead("rate", "③", "投下量", parseFloat(ratePerDay) > 0 ? ratePerDay + " L/10a" + (needsRateWarning ? "(未計算の圃場あり)" : "") : rateSkip === p.workDate ? "使わない" : "未入力"),
+  curStep === "rate" && React.createElement("div", {
+    style: S.stepBody
+  }, dayList.length === 0 ? React.createElement("p", {
+    style: S.note
+  }, "先に①で圃場を選んでください。") : React.createElement("div", {
+    style: S.rateBox
   }, /*#__PURE__*/React.createElement("div", {
-    style: S.cardLabel
-  }, "圃場を追加"), dayList.length > 0 && /*#__PURE__*/React.createElement("button", {
-    // v8.76: 一覧を畳んだので、全部やり直したいときに
-    // 一覧を開かせるのはおかしい。登録する場所と同じところに置く。
-    onClick: deleteAllToday,
+    style: S.smallLabel
+  }, "10aあたりの散布量を入れて、面積から予定薬液量を計算します"), /*#__PURE__*/React.createElement("div", {
     style: {
-      ...S.smallDanger,
-      width: "100%",
-      padding: "11px 0",
-      marginBottom: 10
-    }
-  }, "🗑 この日をすべて外す(" + dayList.length + "件)"), /*#__PURE__*/React.createElement(React.Fragment, null, (p.areas || []).length > 0 && /*#__PURE__*/React.createElement("select", {
-    // v9.43: 地区の絞り込みをチップからプルダウンに変更。地区が増えると
-    // チップが何行にも折り返して見づらいので、1行に畳めるプルダウンにした。
-    value: activeZone,
-    onChange: e => setZoneFilter(e.target.value),
-    style: {
-      ...S.formSelect,
-      width: "100%",
-      maxWidth: "none",
-      marginBottom: 8,
-      fontWeight: 700
-    }
-  }, /*#__PURE__*/React.createElement("option", {
-    value: ""
-  }, "すべての地区"), p.areas.map(a => /*#__PURE__*/React.createElement("option", {
-    key: a,
-    value: a
-  }, a))), p.carryOverCount > 0 && /*#__PURE__*/React.createElement("button", {
-    // 170圃場を1日で回りきれないときの入口。前の日にやり残した圃場だけを
-    // 今日のリストへ入れる。地図では前の日に済ませた圃場が青で出るので、
-    // 赤(今日やる)と見分けが付く
-    onClick: p.carryOverWorks,
-    style: {
-      ...S.smallPrimary,
-      width: "100%",
-      marginBottom: 8,
-      background: "#2F6FA8"
-    }
-  }, "↩ 直近", PROGRESS_CARRY_DAYS, "日のやり残し ", p.carryOverCount, "圃場を引き継ぐ"), activeZone && results.length > 0 && /*#__PURE__*/React.createElement("button", {
-    onClick: () => p.addWorks(results.map(f => f.id)),
-    style: {
-      ...S.smallPrimary,
-      width: "100%",
-      marginBottom: 8
-    }
-  }, "＋ 「", activeZone, "」の", results.length, "圃場をまとめて追加"), p.fields.length === 0 ? /*#__PURE__*/React.createElement("p", {
-    style: S.empty
-  }, "まだ圃場が登録されていません。", /*#__PURE__*/React.createElement("br", null), "「🗺圃場登録・圃場一覧」タブの地図で囲んで登録してください。") : /*#__PURE__*/React.createElement(React.Fragment, null, p.fields.length > 4 && /*#__PURE__*/React.createElement("input", {
-    value: query,
-    placeholder: "🔍 圃場名・作物名で検索",
-    onChange: e => setQuery(e.target.value),
-    style: S.fieldInput
-  }), query.trim() && results.length === 0 && /*#__PURE__*/React.createElement("p", {
-    style: {
-      ...S.memoLine,
-      marginTop: 10
-    }
-  }, "該当する圃場がありません。"), /*#__PURE__*/React.createElement("div", {
-    style: {
-      marginTop: 8,
-      maxHeight: 320,
-      overflowY: "auto"
-    }
-  }, results.map(f => {
-    const ord = orderInToday(f.id);
-    return /*#__PURE__*/React.createElement("div", {
-      key: f.id,
-      style: S.listItem
-    }, /*#__PURE__*/React.createElement("div", {
-      style: {
-        flex: 1,
-        minWidth: 0
-      }
-    }, /*#__PURE__*/React.createElement("div", {
-      style: S.listTitle
-    }, f.name, f.crop ? "(" + f.crop + ")" : ""), /*#__PURE__*/React.createElement("div", {
-      style: S.listSub,
-      className: "num"
-    }, f.areaA ? dispArea(f.areaA, p.areaUnitKey) + " " + areaSuffix(p.areaUnitKey) : "面積未定")), ord > 0 ? /*#__PURE__*/React.createElement("span", {
-      style: S.orderBadge,
-      className: "num"
-    }, "この日の ", ord, "番目") : /*#__PURE__*/React.createElement("button", {
-      onClick: () => p.addWork(f.id),
-      style: S.smallPrimary
-    }, "＋この日へ"));
-  })), /*#__PURE__*/React.createElement("p", {
-    style: {
-      ...S.note,
+      display: "flex",
+      alignItems: "center",
+      gap: 8,
       marginTop: 8
     }
-  }, "タップした順にこの日のリストへ追加されます。地区を選ぶとまとめて追加できます。圃場の登録・編集は「🗺圃場登録・圃場一覧」タブで行えます。")))))), workScreen === "field" && /*#__PURE__*/React.createElement(ProgressMapTab, {
+  }, /*#__PURE__*/React.createElement("div", {
+    style: S.inline
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "number",
+    inputMode: "decimal",
+    min: "0",
+    placeholder: "10a",
+    value: ratePerDay,
+    onChange: e => setRatePerDay(e.target.value),
+    style: {
+      ...S.midInput,
+      width: 110
+    },
+    className: "num"
+  }), /*#__PURE__*/React.createElement("span", {
+    style: S.midUnit
+  }, "L/10a")), /*#__PURE__*/React.createElement("button", {
+    onClick: () => {
+      p.applyRatePerDay(ratePerDay);
+      if (rateSkip === p.workDate) setRateSkip("");
+      goNext("rate");
+    },
+    disabled: !(parseFloat(ratePerDay) > 0),
+    style: {
+      ...S.smallPrimary,
+      padding: "13px 16px",
+      opacity: parseFloat(ratePerDay) > 0 ? 1 : 0.4
+    }
+  }, "面積から一括計算")), parseFloat(ratePerDay) > 0 && /*#__PURE__*/React.createElement("div", {
+    style: S.rateHint,
+    className: "num"
+  }, "対象 ", rateTargets.length, "圃場 ／ 合計 ", fmt(rateArea, 2), "a → ", fmt(rateTotal, 2), "L", rateSkipReported > 0 || rateSkipNoArea > 0 ? "(" + [rateSkipReported > 0 ? "実績入力済み " + rateSkipReported + "圃場は上書きしません" : "", rateSkipNoArea > 0 ? "面積未入力 " + rateSkipNoArea + "圃場は対象外です" : ""].filter(Boolean).join(" ／ ") + ")" : ""), React.createElement("button", {
+    onClick: () => {
+      setRateSkip(p.workDate);
+      goNext("rate");
+    },
+    style: {
+      ...S.linkBtn,
+      display: "block",
+      marginTop: 10
+    }
+  }, "この日は投下量を使わない(飛ばす)"))),
+  stepHead("share", "④", "予定を共有", dayList.length === 0 ? "圃場を選ぶと共有できます" : planPending === 0 ? "共有済み" : "未共有 " + planPending + "件"),
+  curStep === "share" && React.createElement("div", {
+    style: S.stepBody
+  }, dayList.length === 0 ? React.createElement("p", {
+    style: S.note
+  }, "先に①で圃場を選んでください。") : React.createElement("div", {
+    style: {
+      marginBottom: 10
+    },
+    className: "no-print"
+  }, /*#__PURE__*/React.createElement("button", {
+    onClick: sharePlan,
+    disabled: p.syncing || planPending === 0 || !p.gasUrl,
+    style: {
+      ...S.smallPrimary,
+      width: "100%",
+      padding: "13px 0",
+      background: "#2F6FA8",
+      borderColor: "#24567F",
+      opacity: p.syncing || planPending === 0 || !p.gasUrl ? 0.4 : 1
+    }
+  }, p.syncing ? "送信中…" : !p.gasUrl ? "☁ 送信先が未設定です" : planPending === 0 ? "☁ 共有していない予定はありません" : "☁ 作業予定を共有(未共有 " + planPending + "件)"), /*#__PURE__*/React.createElement("p", {
+    style: {
+      ...S.note,
+      marginTop: 4
+    }
+  }, "登録した圃場と薬剤を、同じチームの端末へ配ります。"))))), workScreen === "field" && /*#__PURE__*/React.createElement(ProgressMapTab, {
     fields: p.fields,
     works: p.works,
     workDate: p.workDate,
@@ -5688,7 +5939,29 @@ function WorkTab(p) {
     }
   }, p.syncing ? "送信中…" : !p.gasUrl ? "☁ 送信先が未設定です" : resultPending === 0 ? "☁ 送信する実績はありません" : "☁ 実績を送信(未送信 " + resultPending + "件)"), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "散布し終えた圃場の実績を送ります。Supabaseのデータベースに保存され、スプレッドシートの「作業」と「防除記録」(台帳)にも1時間ごとに写ります。予定の共有は「本日の作業圃場登録」の中のボタンから。電波のある場所で押してください。送信済みは二重登録されません。")), /*#__PURE__*/React.createElement("section", {
+  }, "散布し終えた圃場の実績を送ります。電波のある場所で押してください(二重には登録されません)。"), parseFloat(ratePerDay) > 0 && bulkTargets.length > 0 && React.createElement("div", {
+    style: {
+      marginTop: 12
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    onClick: () => {
+      p.bulkReportFromRate(ratePerDay);
+    },
+    disabled: !(parseFloat(ratePerDay) > 0) || bulkTargets.length === 0,
+    style: {
+      ...S.smallPrimary,
+      width: "100%",
+      padding: "13px 16px",
+      marginTop: 0,
+      background: "#B7791F",
+      borderColor: "#8A5108",
+      opacity: parseFloat(ratePerDay) > 0 && bulkTargets.length > 0 ? 1 : 0.4
+    }
+  }, "✓ 投下量から実績を一括入力(", bulkTargets.length, "圃場)"), /*#__PURE__*/React.createElement("div", {
+    style: S.rateHint
+  }, "実績は「散布済」にチェックを入れた圃場のうち、実散布量がまだ空のものだけに入ります(手で入れた値は上書きしません)。"), React.createElement("div", {
+    style: S.rateHint
+  }, "散布済にした圃場のうち、実散布量が空のものに投下量(" + ratePerDay + " L/10a)から実績を入れます。手で入れた値は上書きしません。"))), /*#__PURE__*/React.createElement("section", {
     style: S.card,
     id: "print-area"
   }, /*#__PURE__*/React.createElement("div", {
@@ -14618,6 +14891,121 @@ const S = {
     background: "#2E7D4F",
     borderRadius: 5,
     transition: "width 0.25s"
+  },
+  // 準備の手順(v9.58)
+  stepHead: {
+    display: "flex",
+    alignItems: "center",
+    gap: 10,
+    width: "100%",
+    padding: "12px 2px",
+    background: "none",
+    border: "none",
+    borderTop: "1px solid #E6ECE2",
+    textAlign: "left",
+    cursor: "pointer",
+    font: "inherit",
+    color: "inherit"
+  },
+  stepNo: {
+    flex: "0 0 auto",
+    width: 26,
+    height: 26,
+    borderRadius: "50%",
+    color: "#fff",
+    fontSize: 13,
+    fontWeight: 800,
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "center"
+  },
+  stepTitle: {
+    display: "block",
+    fontSize: 15,
+    fontWeight: 800,
+    color: "#1C2B21"
+  },
+  stepSummary: {
+    display: "block",
+    fontSize: 12,
+    color: "#5B6B57",
+    marginTop: 2,
+    overflow: "hidden",
+    textOverflow: "ellipsis",
+    whiteSpace: "nowrap"
+  },
+  stepNextBadge: {
+    flex: "0 0 auto",
+    fontSize: 11,
+    fontWeight: 800,
+    color: "#6B4E00",
+    background: "#FFF4D6",
+    border: "1px solid #E3B505",
+    borderRadius: 999,
+    padding: "2px 8px"
+  },
+  stepBody: {
+    padding: "2px 0 14px 36px"
+  },
+  rosterBox: {
+    background: "#F4F8F2",
+    border: "1px solid #D8E3D3",
+    borderRadius: 10,
+    padding: "10px 12px"
+  },
+  rosterList: {
+    display: "flex",
+    flexWrap: "wrap",
+    gap: 6,
+    marginTop: 6
+  },
+  rosterChip: {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: 4,
+    background: "#fff",
+    border: "1px solid #CBD6C4",
+    borderRadius: 999,
+    padding: "4px 4px 4px 10px",
+    fontSize: 13,
+    fontWeight: 700
+  },
+  rosterX: {
+    border: "none",
+    background: "none",
+    color: "#8A9A86",
+    fontSize: 13,
+    cursor: "pointer",
+    padding: "2px 6px",
+    minWidth: 28,
+    minHeight: 28
+  },
+  guideBox: {
+    display: "flex",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 10,
+    marginTop: 12,
+    padding: "10px 12px",
+    borderRadius: 10,
+    background: "#FFF8E6",
+    border: "1.5px solid #E3B505"
+  },
+  guideDone: {
+    background: "#EEF6EF",
+    border: "1.5px solid #9CC5A6"
+  },
+  guideText: {
+    flex: "1 1 12em",
+    fontSize: 14,
+    fontWeight: 800,
+    color: "#3B3220",
+    lineHeight: 1.5
+  },
+  guideActs: {
+    display: "flex",
+    gap: 6,
+    flexWrap: "wrap"
   },
   rateWarnBand: {
     display: "flex",

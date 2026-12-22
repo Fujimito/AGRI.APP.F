@@ -1164,8 +1164,11 @@ eq("薬剤検索 空文字は呼び出し側で弾く前提", t.searchChemDb(db,
 // 作業前は予定共有、散布後は実績送信。押す場所で名前が変わる。
 {
   // 予定共有ボタン: 「本日の作業圃場登録」の中と、設定タブの送り直しの計2か所
-  eq("作業予定の共有ボタンは pushPlan を呼ぶ(作業タブ+設定タブ=2か所)",
-    (src.match(/onClick: \(\) => p\.pushPlan\(\),/g) || []).length, 2);
+  // v9.58: 作業タブ側は sharePlan(共有できたら登録欄を畳む)を通して pushPlan を呼ぶ
+  eq("作業予定の共有ボタンは pushPlan を呼ぶ(設定タブ=1か所)",
+    (src.match(/onClick: \(\) => p\.pushPlan\(\),/g) || []).length, 1);
+  eq("作業タブの共有ボタンは sharePlan 経由で pushPlan を呼ぶ",
+    src.includes("onClick: sharePlan,") && src.includes("const ok = await p.pushPlan();"), true);
   // 実績送信ボタン: 一覧側・設定タブの送り直しの計2か所
   // v9.42: 重複していた地図直下の送信ボタンを削除(同じ pushResults を呼ぶ2つ目だった)
   eq("実績送信ボタンは pushResults を呼ぶ(一覧+設定タブ=2か所)",
@@ -3049,3 +3052,31 @@ fails.forEach((f, i) => console.log("  " + (i + 1) + ". " + f + "\n"));
 process.exit(1);
 };
 sbAsync().then(finish, e => { fails.push("SB送受 例外 " + (e && e.stack || e)); finish(); });
+
+// ── v9.58: 本日の作業圃場登録を手順の順に並べ、上に「次はここ」を出す ──────────
+{
+  const i1 = src.indexOf('stepHead("fields", "①"');
+  const i2 = src.indexOf('stepHead("chems", "②"');
+  const i3 = src.indexOf('stepHead("rate", "③"');
+  const i4 = src.indexOf('stepHead("share", "④"');
+  eq("登録欄は ①圃場 → ②薬剤 → ③投下量 → ④予定を共有 の順", i1 > 0 && i1 < i2 && i2 < i3 && i3 < i4, true);
+  // 開いた手順はその場で固定する(1枚目の圃場で②へ飛ばない)
+  eq("開いた手順を固定する", src.includes("if (openStep === null) setOpenStep(nextPrep || \"none\");"), true);
+  // 次の手順へ進むのはボタンで済ませたときだけ
+  eq("圃場の追加を終えるボタンがある", src.includes('"圃場の追加を終えて次へ →"') && src.includes('onClick: () => goNext("fields"),'), true);
+  eq("投下量は飛ばせる", src.includes('"この日は投下量を使わない(飛ばす)"'), true);
+  eq("前回と同じ薬剤を手順の中から使える", src.includes('}, "↩ 前回と同じ(",'), true);
+  // 実績の一括入力は作業後の欄へ移した(登録欄の中には無い)
+  const regStart = src.indexOf('collapsibleHead("本日の作業圃場登録"');
+  const regEnd = src.indexOf('workScreen === "field" && /*#__PURE__*/React.createElement(ProgressMapTab');
+  eq("実績の一括入力は登録欄の外", regStart > 0 && regEnd > regStart && !src.slice(regStart, regEnd).includes("p.bulkReportFromRate("), true);
+  eq("実績の一括入力は作業後の欄にある", src.indexOf("p.bulkReportFromRate(ratePerDay)") > src.indexOf('"作業終了後に実績を送信(未送信 "'), true);
+  // 一括で外すボタンは登録済み一覧の下(検索欄の上ではない)
+  eq("この日をすべて外すは登録済み一覧の中", /const dayRoster = [\s\S]{0,2500}"🗑 この日をすべて外す\("/.test(src), true);
+  // 古い警告帯は「次はここ」の案内に置き換えた
+  eq("投下量の警告帯は案内に置き換えた", src.includes("本日の投下量(L/10a)が未入力の圃場があります"), false);
+  eq("案内を作業日カードに出す", src.includes("  guideBanner(), "), true);
+  eq("登録欄を開いている間は準備の案内を出さない", src.includes("if (guide.prep && prepOpen) return null;"), true);
+  // 一括で外すときに、無い関数を呼んで落ちていた
+  eq("deleteAllToday が無い関数を呼ばない", /const deleteAllToday[\s\S]{0,400}setSelMode/.test(src), false);
+}
