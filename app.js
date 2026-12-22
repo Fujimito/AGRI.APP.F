@@ -15,7 +15,7 @@ const {
 
 // 表示用のアプリ版数。更新を配布するときは sw.js の CACHE_VERSION も同じ番号に上げる
 // (キャッシュが切り替わらないと、画面の版数だけ新しくなって中身が古いままになる)
-const APP_VERSION = "v9.49";
+const APP_VERSION = "v9.50";
 // GASのウェブアプリURLの形。ここから外れた先へ送ると、防除記録(圃場名・作物・
 // 薬剤・記録者名・圃場の緯度経度)が第三者のサーバーへ渡ってしまう。
 // ただし一致しないURLの保存を止めることはしない。Googleが将来URLの形を変えたとき、
@@ -1394,6 +1394,32 @@ const makeSbBackend = opt => {
   };
   return {
     call
+  };
+};
+// GAS の pull(since を空にした全件)の応答を、Supabase へ送る形にする(v9.50・移行の段階3)。
+// スプレッドシートの3枚(圃場マスタ・作業・薬剤マスタ)を、そのまま Supabase に移すのに使う。
+// 中身はアプリが GAS へ送っていたものと同じ形なので、手を入れるのは次だけ:
+//   ・serverAt(GAS が付けた時刻)は Supabase では番号 rev が代わりをするので外す
+//   ・作業の実績入力日時は、GAS は日付(reportedAt)と時刻つき(reportedAtTime)に分けて返す。
+//     アプリが送る形(reportedAt に時刻つき)に戻す
+//   ・ID が無い行・作業日の無い作業は壊れた行なので入れない(削除の印だけの行は残す)
+const gasPullToSbItems = j => {
+  const strip = (o, keys) => {
+    const c = {
+      ...o
+    };
+    keys.forEach(k => delete c[k]);
+    return c;
+  };
+  const hasId = x => x && x.id !== undefined && x.id !== null && x.id !== "" && !(typeof x.id === "number" && isNaN(x.id));
+  return {
+    fields: (j && j.fields || []).filter(hasId).map(f => strip(f, ["serverAt"])),
+    works: (j && j.works || []).filter(hasId).filter(w => w.deleted || w.workDate).map(w => {
+      const o = strip(w, ["serverAt", "reportedAtTime"]);
+      o.reportedAt = String(w.reportedAtTime || w.reportedAt || "");
+      return o;
+    }),
+    chems: (j && j.chems || []).filter(hasId).map(c => strip(c, ["serverAt"]))
   };
 };
 // 2件目以降にだけ端末IDを混ぜる理由。
@@ -3030,7 +3056,7 @@ function App() {
   // Supabase へ送る(v9.49)。依頼と応答の形は GAS と同じにしてある(makeSbBackend)。
   // 通信できなかったときは GAS と同じく少し待って送り直す
   const sbRef = useRef(null);
-  const postSb = async (body, retries) => {
+  const getSb = () => {
     if (!sbRef.current) sbRef.current = makeSbBackend({
       url: SB_URL,
       key: SB_KEY,
@@ -3056,6 +3082,10 @@ function App() {
         return m;
       }
     });
+    return sbRef.current;
+  };
+  const postSb = async (body, retries) => {
+    getSb();
     const withWho = {
       ...body,
       by: body.by || recorder,
@@ -3207,6 +3237,85 @@ function App() {
     if (!dryRun) ledgerCheck();
   };
 
+  // ── スプレッドシート(GAS)の記録を Supabase へ取り込む(v9.50・移行の段階3) ──
+  // GAS から全件を受け取り、そのまま Supabase へ送る。Supabase に既にある行は
+  // 上書きしない(他の端末が Supabase で直した内容のほうが新しいため。衝突として数えるだけ)。
+  // 何度押しても同じ結果になる。2回目以降は、前回取り込んだ行は送らない
+  const importFromGas = async () => {
+    const url = (localStorage.getItem("tankmix:gasurl") || "").trim();
+    const team = teamCode.trim();
+    if (!url) {
+      flash("GASの送信先URLがありません。「GAS(従来)」を選んでURLを入れてから、Supabaseに戻して押してください");
+      return;
+    }
+    if (!team) {
+      flash("チームコードを設定してください");
+      return;
+    }
+    if (pushingRef.current) return;
+    pushingRef.current = true;
+    setSyncing(true);
+    try {
+      flash("スプレッドシートから読み込み中…");
+      let j = null;
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "text/plain;charset=utf-8"
+          },
+          body: JSON.stringify({
+            type: "pull",
+            team,
+            since: "",
+            auth: (localStorage.getItem("tankmix:authkey") || "").trim()
+          })
+        });
+        j = await res.json();
+      } catch (e) {/* 下でまとめて知らせる */}
+      if (!j || !j.ok) {
+        flash(j && j.error === "auth" ? "共有パスワードが違います。「GAS(従来)」を選んで確かめてください" : "スプレッドシートを読み込めませんでした" + (j && j.error ? "(" + j.error + ")" : "。電波とGASのURLを確認してください"));
+        return;
+      }
+      const it = gasPullToSbItems(j);
+      if (!it.fields.length && !it.works.length && !it.chems.length) {
+        flash("チーム「" + team + "」の記録がスプレッドシートにありません。チームコードを確認してください");
+        return;
+      }
+      if (!confirm("スプレッドシートのチーム「" + team + "」から\n圃場 " + it.fields.length + " 件・作業 " + it.works.length + " 件・薬剤 " + it.chems.length + " 件\nをSupabaseへ取り込みます(削除済みの印も含みます)。\n\nSupabaseに既にある行は上書きしません。スプレッドシートは書き換えません。よろしいですか？")) return;
+      const sb = getSb();
+      const sum = {
+        added: 0,
+        kept: 0,
+        same: 0
+      };
+      const kinds = [["pushFields", it.fields, "圃場"], ["pushChems", it.chems, "薬剤"], ["pushWorks", it.works, "作業"]];
+      for (const [type, items, label] of kinds) {
+        for (let i = 0; i < items.length; i += SYNC_CHUNK) {
+          const part = items.slice(i, i + SYNC_CHUNK);
+          flash(label + "を取り込み中… " + Math.min(i + part.length, items.length) + "/" + items.length);
+          const r = await sb.call({
+            type,
+            team,
+            by: recorder,
+            deviceId,
+            items: part
+          });
+          if (!r || !r.ok) {
+            flash(label + "の取り込みが途中で止まりました" + (r && r.error ? "(" + r.error + ")" : "(電波を確認してください)") + "。もう一度押せば続きから入ります");
+            return;
+          }
+          sum.kept += r.conflicts || 0;
+          sum.same += r.same || 0;
+          sum.added += part.length - (r.conflicts || 0) - (r.same || 0);
+        }
+      }
+      flash("✅ 取り込みました(新しく入れた " + sum.added + " 件" + (sum.kept ? "・Supabaseに既にあったので残した " + sum.kept + " 件" : "") + (sum.same ? "・取り込み済み " + sum.same + " 件" : "") + ")");
+    } finally {
+      pushingRef.current = false;
+      setSyncing(false);
+    }
+  };
   const testConnection = async () => {
     if (backend === "supabase") {
       if (!teamCode.trim()) {
@@ -4433,6 +4542,7 @@ function App() {
     setGasUrl,
     backend,
     setBackend,
+    importFromGas,
     recorder,
     setRecorder,
     teamCode,
@@ -10462,7 +10572,18 @@ function SettingsTab(p) {
       width: "100%",
       marginTop: 12
     }
-  }, "接続テスト"), !(p.backend === "supabase") && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
+  }, "接続テスト"), p.backend === "supabase" && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
+    onClick: p.importFromGas,
+    disabled: p.syncing,
+    style: {
+      ...S.secondaryBtn,
+      width: "100%",
+      marginTop: 8,
+      opacity: p.syncing ? 0.5 : 1
+    }
+  }, "📥 スプレッドシートの記録を取り込む"), /*#__PURE__*/React.createElement("p", {
+    style: S.note
+  }, "GASのスプレッドシート(圃場マスタ・作業・薬剤マスタ)にある、このチームの記録をSupabaseへ写します。移行のときにチームで1台が1回押せば足ります。何度押しても二重には入りません。Supabaseで既に直された行は上書きしません。スプレッドシート側は書き換えないので、元の記録はそのまま残ります。「防除記録」シートは作業から作り直せるので写しません(Supabaseでは作業から台帳を出します)。")), !(p.backend === "supabase") && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
     onClick: p.ledgerCheck,
     style: {
       ...S.smallSecondary,
