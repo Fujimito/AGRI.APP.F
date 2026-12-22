@@ -39,7 +39,7 @@ const EXPORTS = [
   "DUP_NEAR_RATIO", "DUP_NEAR_MIN_M", "DUP_AREA_RATIO",
   "computeMixDose",
   "recordFieldKey", "filterRecords", "summarizeRecords", "fmtChemAmount", "worksToCSV",
-  "SB_URL", "SB_KEY", "SB_REPORT_KEYS", "sbStable", "sbHash", "sbGroups", "sbTouch", "sbAdoptRow", "makeSbBackend", "gasPullToSbItems", "recordRow", "rememberRecordTeam",
+  "SB_URL", "SB_KEY", "SB_REPORT_KEYS", "sbStable", "sbHash", "sbGroups", "sbTouch", "sbAdoptRow", "makeSbBackend", "gasPullToSbItems", "recordRow", "rememberRecordTeam", "runMirror", "mirrorDiff", "SB_MIRROR_KINDS",
 ];
 
 // 末尾の描画開始行を差し替える。ここが変わったらテスト側も直すこと
@@ -2991,6 +2991,12 @@ const fakeSupabase = () => {
       });
       return res(200, out);
     }
+    const dm = path.match(/^\/rest\/v1\/tm_(fields|works|chems)\?select=id,deleted,data&team=eq\.([^&]*)/);
+    if (dm) {
+      const team = decodeURIComponent(dm[2]);
+      if (!member(team)) return res(200, []);
+      return res(200, Object.keys(tbl[dm[1]]).filter(key => key.startsWith(team + "|")).map(key => ({ id: tbl[dm[1]][key].id, deleted: tbl[dm[1]][key].deleted, data: tbl[dm[1]][key].data })));
+    }
     if (path.startsWith("/rest/v1/tm_works?")) {
       return res(200, Object.values(tbl.works).filter(r => !r.deleted).map(r => ({ id: r.id, data: r.data })));
     }
@@ -3140,6 +3146,72 @@ const sbAsync = async () => {
   const F = device(srv3, "F");
   const r3 = await F.call({ type: "pushWorks", items: gi.works.filter(w => !w.deleted) });
   eq("取込 別の端末から押しても、Supabaseで直した行は残す", [r3.conflicts, srv3.tbl.works["T|11"].data.memo], [1, "Supabaseで直した"]);
+  // ── 並行運用: スプレッドシート → Supabase の写し(v9.52) ──
+  {
+    const srv5 = fakeSupabase();
+    const store5 = memStore();
+    const sb5 = t.makeSbBackend({ url: t.SB_URL, key: t.SB_KEY, fetchFn: srv5.fetchFn, store: store5, readLocal: () => new Map() });
+    // GAS(スプレッドシート)の中身。serverAt で since を絞る
+    let gasRows = {
+      fields: [{ id: 1, name: "田1", areaA: 10, updatedAt: "a1", serverAt: "2026-06-01T00:00:00Z" }],
+      works: [
+        { id: 11, workDate: "2026-06-01", fieldId: 1, status: "done", sprayedL: 8, reportedAt: "2026-06-01", reportedAtTime: "2026-06-01T05:00:00Z", updatedAt: "b1", serverAt: "2026-06-01T00:00:00Z" },
+        { id: 12, workDate: "2026-06-01", fieldId: 1, status: "planned", updatedAt: "b2", serverAt: "2026-06-01T00:00:00Z" },
+        { id: 13, deleted: true, updatedAt: "b3", serverAt: "2026-06-01T00:00:00Z" }
+      ],
+      chems: [{ id: "c1", name: "X", updatedAt: "c", serverAt: "2026-06-01T00:00:00Z" }]
+    };
+    let now5 = "2026-06-02T00:00:00Z", pulls = [];
+    const gasPull = async since => {
+      pulls.push(since);
+      const f = k => gasRows[k].filter(r => !since || r.serverAt > since);
+      return { ok: true, fields: f("fields"), works: f("works"), chems: f("chems"), plan: true, serverTime: now5 };
+    };
+    const run = full => t.runMirror({ sb: sb5, store: store5, team: "M", by: "x", deviceId: "dv", gasPull, full });
+    const m1 = await run(false);
+    eq("写し 最初は全部読む", pulls[0], "");
+    eq("写し 最初は消した行(Supabaseに無い)を除いて送る", [m1.ok, m1.full, m1.sent], [true, true, { fields: 1, works: 2, chems: 1 }]);
+    eq("写し 実績の日時は時刻つき", srv5.tbl.works["M|12"] && srv5.tbl.works["M|11"].data.reportedAt, "2026-06-01T05:00:00Z");
+    // 2回目は前回の印から。変わっていなければ送らない
+    const m2 = await run(false);
+    eq("写し 2回目は前回の続きから", [pulls[1], m2.sent.works + m2.sent.fields + m2.sent.chems], ["2026-06-02T00:00:00Z", 0]);
+    // Supabase を選んだ端末が書き換えていても、スプレッドシートで直した行は上書きする
+    const other = device(srv5, "S");
+    await other.call({ type: "pushWorks", team: "M", items: [{ id: 12, workDate: "2026-06-01", fieldId: 1, status: "planned", memo: "S", updatedAt: "z" }] });
+    gasRows.works[1] = { ...gasRows.works[1], memo: "GAS", updatedAt: "b2x", serverAt: "2026-06-02T01:00:00Z" };
+    gasRows.works[0] = { ...gasRows.works[0], deleted: true, serverAt: "2026-06-02T01:00:00Z" };
+    now5 = "2026-06-03T00:00:00Z";
+    const m3 = await run(false);
+    eq("写し スプレッドシートの変更は上書きで写す", [m3.sent.works, srv5.tbl.works["M|12"].data.memo], [2, "GAS"]);
+    eq("写し スプレッドシートで消した行は Supabase でも消す", srv5.tbl.works["M|11"].deleted, true);
+    // 突き合わせ: Supabase で直接書き換えられた行を見つける
+    const d = await sb5.call({ type: "dump", team: "M", by: "x", deviceId: "dv" });
+    const g = t.gasPullToSbItems(await gasPull(""));
+    const df0 = t.mirrorDiff(g, d.rows);
+    eq("突合 一致しているときは食い違い0", t.SB_MIRROR_KINDS.map(k => df0[k].todo.length), [0, 0, 0]);
+    eq("突合 件数は消したものを除く", [df0.works.gas, df0.works.sb, df0.fields.gas, df0.fields.sb], [1, 1, 1, 1]);
+    srv5.tbl.works["M|12"].data = { ...srv5.tbl.works["M|12"].data, memo: "手で" };
+    srv5.tbl.fields["M|2"] = { id: "2", rev: 999, deleted: false, data: { id: 2, name: "Supabaseだけ" } };
+    delete srv5.tbl.chems["M|c1"];
+    srv5.tbl.works["M|11"].deleted = false;
+    const d2 = await sb5.call({ type: "dump", team: "M", by: "x", deviceId: "dv" });
+    const df = t.mirrorDiff(g, d2.rows);
+    eq("突合 違う・足りない・消し残り・Supabaseだけ", [df.works.differ, df.chems.missing, df.works.gone, df.fields.extra], [["12"], ["c1"], ["11"], ["2"]]);
+    // 全部見直すと、違う行だけ送って一致する(Supabaseだけの行は消さない)
+    const m4 = await run(true);
+    eq("写し 全部見直しは違う行だけ送る", m4.sent, { fields: 0, works: 2, chems: 1 });
+    const df2 = t.mirrorDiff(g, (await sb5.call({ type: "dump", team: "M", by: "x", deviceId: "dv" })).rows);
+    eq("写し 見直したあとは一致", [t.SB_MIRROR_KINDS.map(k => df2[k].todo.length), df2.fields.extra], [[0, 0, 0], ["2"]]);
+    // 端末の同期の状態(sbstate)には触れない
+    eq("写し 同期の状態は作らない", store5.getItem("tankmix:sbstate"), null);
+    // 途中で止まったら印を進めない
+    const failSb = { call: async b => b.type === "forcePush" ? null : sb5.call(b) };
+    gasRows.fields[0] = { ...gasRows.fields[0], name: "田1改", serverAt: "2026-06-03T01:00:00Z" };
+    now5 = "2026-06-04T00:00:00Z";
+    const m5 = await t.runMirror({ sb: failSb, store: store5, team: "M", gasPull });
+    const m6 = await run(false);
+    eq("写し 失敗したら次回は同じところから", [m5.ok, pulls[pulls.length - 1], m6.sent.fields], [false, "2026-06-03T00:00:00Z", 1]);
+  }
   // ── 防除記録の表とチーム切り替え(v9.51) ──
   const rr = t.recordRow({ workDate: "2026-06-01", reported: true, sprayedL: 30, reportAreaA: 20, chems: [{ name: "スタークル", ratio: 1000 }, { name: "" }], by: "藤本", fromTeam: true, reportMemo: "風弱" }, { name: "田1", crop: "米", areaA: 25 }, "自分");
   eq("表 1行の列", [rr.date, rr.field, rr.crop, rr.areaA, rr.chems, rr.sprayL, rr.by, rr.memo], ["2026-06-01", "田1", "米", 20, [{ name: "スタークル", ratio: "1000" }], 30, "藤本", "風弱"]);
