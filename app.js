@@ -15,7 +15,7 @@ const {
 
 // 表示用のアプリ版数。更新を配布するときは sw.js の CACHE_VERSION も同じ番号に上げる
 // (キャッシュが切り替わらないと、画面の版数だけ新しくなって中身が古いままになる)
-const APP_VERSION = "v9.49";
+const APP_VERSION = "v9.51";
 // GASのウェブアプリURLの形。ここから外れた先へ送ると、防除記録(圃場名・作物・
 // 薬剤・記録者名・圃場の緯度経度)が第三者のサーバーへ渡ってしまう。
 // ただし一致しないURLの保存を止めることはしない。Googleが将来URLの形を変えたとき、
@@ -1341,6 +1341,34 @@ const makeSbBackend = opt => {
       })
     };
   };
+  // 別のチームの散布済の作業を読む(v9.51・防除記録タブのチーム切り替え)。
+  // 受信(pull)と違い、端末の同期の状態(cursor・rev)には一切触れない。読むだけ。
+  // 1回に返る行数には上限があるので、1000件ずつ続けて取る
+  const teamWorks = async body => {
+    const team = String(body.team || "").trim();
+    if (!team) throw new SbError("チームコードを入れてください");
+    const out = [];
+    for (let page = 0; page < 50; page++) {
+      const q = "/rest/v1/tm_works?select=data&deleted=is.false&status=eq.done&team=eq." + encodeURIComponent(team) + "&order=work_date.desc,id.asc&limit=1000&offset=" + page * 1000;
+      const list = await asMember(team, body, async () => {
+        const s = await session(false);
+        if (!s) return null;
+        const r = await req(q, {
+          headers: authHeaders(s.at)
+        });
+        if (!r) return null;
+        if (r.status !== 200) throw new SbError(r.body && r.body.message || "HTTP " + r.status);
+        return r.body;
+      });
+      if (!list) return null;
+      list.forEach(x => out.push(x.data || {}));
+      if (list.length < 1000) break;
+    }
+    return {
+      ok: true,
+      works: out
+    };
+  };
   // 農薬データは Storage の非公開バケットに置く。チームに参加している端末だけが読める
   const chemdb = async body => {
     const team = String(body.team || "").trim();
@@ -1373,6 +1401,7 @@ const makeSbBackend = opt => {
       if (type === "pull") return await pull(body);
       if (type === "progress") return await progress(body);
       if (type === "chemdbLoad") return await chemdb(body);
+      if (type === "teamWorks") return await teamWorks(body);
       if (type === "ping") {
         const team = String(body.team || "").trim();
         const ok = team ? await join(team, body.by, body.deviceId) : await session(false);
@@ -1394,6 +1423,32 @@ const makeSbBackend = opt => {
   };
   return {
     call
+  };
+};
+// GAS の pull(since を空にした全件)の応答を、Supabase へ送る形にする(v9.50・移行の段階3)。
+// スプレッドシートの3枚(圃場マスタ・作業・薬剤マスタ)を、そのまま Supabase に移すのに使う。
+// 中身はアプリが GAS へ送っていたものと同じ形なので、手を入れるのは次だけ:
+//   ・serverAt(GAS が付けた時刻)は Supabase では番号 rev が代わりをするので外す
+//   ・作業の実績入力日時は、GAS は日付(reportedAt)と時刻つき(reportedAtTime)に分けて返す。
+//     アプリが送る形(reportedAt に時刻つき)に戻す
+//   ・ID が無い行・作業日の無い作業は壊れた行なので入れない(削除の印だけの行は残す)
+const gasPullToSbItems = j => {
+  const strip = (o, keys) => {
+    const c = {
+      ...o
+    };
+    keys.forEach(k => delete c[k]);
+    return c;
+  };
+  const hasId = x => x && x.id !== undefined && x.id !== null && x.id !== "" && !(typeof x.id === "number" && isNaN(x.id));
+  return {
+    fields: (j && j.fields || []).filter(hasId).map(f => strip(f, ["serverAt"])),
+    works: (j && j.works || []).filter(hasId).filter(w => w.deleted || w.workDate).map(w => {
+      const o = strip(w, ["serverAt", "reportedAtTime"]);
+      o.reportedAt = String(w.reportedAtTime || w.reportedAt || "");
+      return o;
+    }),
+    chems: (j && j.chems || []).filter(hasId).map(c => strip(c, ["serverAt"]))
   };
 };
 // 2件目以降にだけ端末IDを混ぜる理由。
@@ -3030,7 +3085,7 @@ function App() {
   // Supabase へ送る(v9.49)。依頼と応答の形は GAS と同じにしてある(makeSbBackend)。
   // 通信できなかったときは GAS と同じく少し待って送り直す
   const sbRef = useRef(null);
-  const postSb = async (body, retries) => {
+  const getSb = () => {
     if (!sbRef.current) sbRef.current = makeSbBackend({
       url: SB_URL,
       key: SB_KEY,
@@ -3056,6 +3111,10 @@ function App() {
         return m;
       }
     });
+    return sbRef.current;
+  };
+  const postSb = async (body, retries) => {
+    getSb();
     const withWho = {
       ...body,
       by: body.by || recorder,
@@ -3207,6 +3266,85 @@ function App() {
     if (!dryRun) ledgerCheck();
   };
 
+  // ── スプレッドシート(GAS)の記録を Supabase へ取り込む(v9.50・移行の段階3) ──
+  // GAS から全件を受け取り、そのまま Supabase へ送る。Supabase に既にある行は
+  // 上書きしない(他の端末が Supabase で直した内容のほうが新しいため。衝突として数えるだけ)。
+  // 何度押しても同じ結果になる。2回目以降は、前回取り込んだ行は送らない
+  const importFromGas = async () => {
+    const url = (localStorage.getItem("tankmix:gasurl") || "").trim();
+    const team = teamCode.trim();
+    if (!url) {
+      flash("GASの送信先URLがありません。「GAS(従来)」を選んでURLを入れてから、Supabaseに戻して押してください");
+      return;
+    }
+    if (!team) {
+      flash("チームコードを設定してください");
+      return;
+    }
+    if (pushingRef.current) return;
+    pushingRef.current = true;
+    setSyncing(true);
+    try {
+      flash("スプレッドシートから読み込み中…");
+      let j = null;
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: {
+            "Content-Type": "text/plain;charset=utf-8"
+          },
+          body: JSON.stringify({
+            type: "pull",
+            team,
+            since: "",
+            auth: (localStorage.getItem("tankmix:authkey") || "").trim()
+          })
+        });
+        j = await res.json();
+      } catch (e) {/* 下でまとめて知らせる */}
+      if (!j || !j.ok) {
+        flash(j && j.error === "auth" ? "共有パスワードが違います。「GAS(従来)」を選んで確かめてください" : "スプレッドシートを読み込めませんでした" + (j && j.error ? "(" + j.error + ")" : "。電波とGASのURLを確認してください"));
+        return;
+      }
+      const it = gasPullToSbItems(j);
+      if (!it.fields.length && !it.works.length && !it.chems.length) {
+        flash("チーム「" + team + "」の記録がスプレッドシートにありません。チームコードを確認してください");
+        return;
+      }
+      if (!confirm("スプレッドシートのチーム「" + team + "」から\n圃場 " + it.fields.length + " 件・作業 " + it.works.length + " 件・薬剤 " + it.chems.length + " 件\nをSupabaseへ取り込みます(削除済みの印も含みます)。\n\nSupabaseに既にある行は上書きしません。スプレッドシートは書き換えません。よろしいですか？")) return;
+      const sb = getSb();
+      const sum = {
+        added: 0,
+        kept: 0,
+        same: 0
+      };
+      const kinds = [["pushFields", it.fields, "圃場"], ["pushChems", it.chems, "薬剤"], ["pushWorks", it.works, "作業"]];
+      for (const [type, items, label] of kinds) {
+        for (let i = 0; i < items.length; i += SYNC_CHUNK) {
+          const part = items.slice(i, i + SYNC_CHUNK);
+          flash(label + "を取り込み中… " + Math.min(i + part.length, items.length) + "/" + items.length);
+          const r = await sb.call({
+            type,
+            team,
+            by: recorder,
+            deviceId,
+            items: part
+          });
+          if (!r || !r.ok) {
+            flash(label + "の取り込みが途中で止まりました" + (r && r.error ? "(" + r.error + ")" : "(電波を確認してください)") + "。もう一度押せば続きから入ります");
+            return;
+          }
+          sum.kept += r.conflicts || 0;
+          sum.same += r.same || 0;
+          sum.added += part.length - (r.conflicts || 0) - (r.same || 0);
+        }
+      }
+      flash("✅ 取り込みました(新しく入れた " + sum.added + " 件" + (sum.kept ? "・Supabaseに既にあったので残した " + sum.kept + " 件" : "") + (sum.same ? "・取り込み済み " + sum.same + " 件" : "") + ")");
+    } finally {
+      pushingRef.current = false;
+      setSyncing(false);
+    }
+  };
   const testConnection = async () => {
     if (backend === "supabase") {
       if (!teamCode.trim()) {
@@ -3904,6 +4042,40 @@ function App() {
     if (okPush && okChem && okPull) flash("☁ 圃場と薬剤を同期しました");else flash("同期に失敗しました。電波とGASの版数を確認してください");
   };
 
+  // ── 別のチームの防除記録を読む(v9.51) ──
+  // 端末に保存はしない(防除記録タブで見るだけ)。手元の作業・同期の状態は変えない。
+  // GAS は pull を since 空で呼ぶと全件が返る(受信の印 pullat は進めない)。
+  const loadTeamRecords = async team => {
+    const t = String(team || "").trim();
+    if (!t) return {
+      error: "チームコードを入れてください"
+    };
+    if (!shareOn) return {
+      error: "共有がオフです。画面右上の「共有オフ」を押してオンにしてください"
+    };
+    const isSb = localStorage.getItem("tankmix:backend") === "supabase";
+    if (!isSb && !gasUrl.trim()) return {
+      error: "送信先URLが未設定です(設定タブ「送信・共有」)"
+    };
+    const j = await post(isSb ? {
+      type: "teamWorks",
+      team: t
+    } : {
+      type: "pull",
+      team: t,
+      since: ""
+    }, 1);
+    if (!j) return {
+      error: "通信できませんでした。電波を確認してください"
+    };
+    if (!j.ok) return {
+      error: j.error === "auth" ? "共有パスワードが違います" : j.error || "読み込めませんでした"
+    };
+    const list = (j.works || []).filter(it => it && !it.deleted && it.workDate).map(itemToWork).filter(w => w.reported);
+    return {
+      works: list
+    };
+  };
   // ── 進捗マップ用の読み取り ──
   // 失敗の理由を区別して返す。「設定していない」「電波がない」「GASが古い」で
   // 案内すべきことが違うのに、まとめて「取得できません」と出すと直しようがない
@@ -4414,6 +4586,8 @@ function App() {
     active: tab === "map"
   })), tab === "records" && /*#__PURE__*/React.createElement(RecordsTab, {
     works,
+    teamCode: teamCode.trim(),
+    loadTeamRecords,
     fields,
     resolveWork,
     seasonStart,
@@ -4433,6 +4607,7 @@ function App() {
     setGasUrl,
     backend,
     setBackend,
+    importFromGas,
     recorder,
     setRecorder,
     teamCode,
@@ -5991,6 +6166,64 @@ function RecordsTab(p) {
   const [field, setField] = useState("");
   const [chem, setChem] = useState("");
   const [shown, setShown] = useState(RECORD_PAGE);
+  // 見るチーム(v9.51)。空ならこの端末の記録。別のチームは読み込んで表示するだけで、端末には保存しない
+  const [team, setTeam] = useState("");
+  const [teamInput, setTeamInput] = useState("");
+  const [teamList, setTeamList] = useState(() => load(RECORD_TEAMS_KEY, []));
+  const [remote, setRemote] = useState({
+    team: "",
+    works: [],
+    loading: false,
+    error: "",
+    at: ""
+  });
+  const openTeam = async code => {
+    const t = String(code || "").trim();
+    if (!t || t === p.teamCode) {
+      setTeam("");
+      return;
+    }
+    setTeam(t);
+    setRemote({
+      team: t,
+      works: [],
+      loading: true,
+      error: "",
+      at: ""
+    });
+    const r = await p.loadTeamRecords(t);
+    if (r.error) {
+      setRemote({
+        team: t,
+        works: [],
+        loading: false,
+        error: r.error,
+        at: ""
+      });
+      return;
+    }
+    setRemote({
+      team: t,
+      works: r.works,
+      loading: false,
+      error: "",
+      at: new Date().toTimeString().slice(0, 5)
+    });
+    const next = rememberRecordTeam(teamList, t);
+    setTeamList(next);
+    save(RECORD_TEAMS_KEY, next);
+    // 圃場の絞り込みはチームごとに違うので外す
+    setField("");
+  };
+  const isRemote = !!team && team !== "__new";
+  const works = isRemote ? remote.works : p.works;
+  // 別のチームの圃場はこの端末に無い。圃場IDが偶然手元の圃場と同じでも取り違えないよう、
+  // 作業に付いている圃場名・作物・面積(送ったときの写し)だけを使う
+  const resolve = React.useMemo(() => isRemote ? w => w.snapshot || {
+    name: "(不明)",
+    crop: "",
+    areaA: ""
+  } : p.resolveWork, [isRemote, p.resolveWork]);
   const range = period === "season" ? {
     from: p.seasonStart || "",
     to: ""
@@ -6007,33 +6240,33 @@ function RecordsTab(p) {
   // 圃場の選択肢は、散布済の記録がある圃場だけ
   const fieldOptions = React.useMemo(() => {
     const m = new Map();
-    p.works.forEach(w => {
+    works.forEach(w => {
       if (!w.reported) return;
-      const f = p.resolveWork(w);
+      const f = resolve(w);
       const k = recordFieldKey(w, f);
       if (!m.has(k)) m.set(k, f.name || "(名前なし)");
     });
     return Array.from(m.entries()).sort((a, b) => a[1].localeCompare(b[1], "ja"));
-  }, [p.works, p.fields]);
-  const list = React.useMemo(() => filterRecords(p.works, p.resolveWork, {
+  }, [works, resolve, p.fields]);
+  const list = React.useMemo(() => filterRecords(works, resolve, {
     from: range.from,
     to: range.to,
     field,
     chem
-  }), [p.works, p.fields, range.from, range.to, field, chem]);
-  const sum = React.useMemo(() => summarizeRecords(list, p.resolveWork), [list]);
+  }), [works, resolve, p.fields, range.from, range.to, field, chem]);
+  const sum = React.useMemo(() => summarizeRecords(list, resolve), [list, resolve]);
   // 条件が変わったら先頭から描き直す
-  useEffect(() => setShown(RECORD_PAGE), [range.from, range.to, field, chem]);
+  useEffect(() => setShown(RECORD_PAGE), [range.from, range.to, field, chem, team]);
   const fieldName = field ? (fieldOptions.find(o => o[0] === field) || [])[1] || "" : "";
   const limitOf = name => {
     const m = (p.chemMaster || []).find(x => normalizeChemName(x.name) === name);
     return m && parseFloat(m.maxUse) > 0 ? parseFloat(m.maxUse) : CHEM_LIMIT_DEFAULT;
   };
   const periodLabel = period === "season" ? "今シーズン(" + (p.seasonStart || "—") + "〜)" : period === "month" ? "今月" : period === "custom" ? (from || "最初") + " 〜 " + (to || "今日") : "全期間";
-  const condText = [periodLabel, fieldName && "圃場: " + fieldName, chem.trim() && "薬剤: " + chem.trim()].filter(Boolean).join(" ／ ");
+  const condText = ["チーム: " + (team || p.teamCode || "この端末"), periodLabel, fieldName && "圃場: " + fieldName, chem.trim() && "薬剤: " + chem.trim()].filter(Boolean).join(" ／ ");
   const exportCSV = () => {
     if (!list.length) return;
-    downloadText(worksToCSV(list.slice().reverse(), p.resolveWork), "防除記録_" + today() + ".csv");
+    downloadText(worksToCSV(list.slice().reverse(), resolve), "防除記録_" + (team ? team + "_" : "") + today() + ".csv");
     p.flash && p.flash("CSVを出力しました(" + list.length + "件)");
   };
   const inputStyle = {
@@ -6058,7 +6291,67 @@ function RecordsTab(p) {
     className: "no-print"
   }, /*#__PURE__*/React.createElement("div", {
     style: S.cardLabel
-  }, "絞り込み"), /*#__PURE__*/React.createElement("div", {
+  }, "絞り込み"), label("チーム"), /*#__PURE__*/React.createElement("select", {
+    value: team,
+    onChange: e => {
+      if (e.target.value === "__new") {
+        setTeam("__new");
+        setTeamInput("");
+        return;
+      }
+      openTeam(e.target.value);
+    },
+    style: inputStyle,
+    "aria-label": "見るチーム"
+  }, /*#__PURE__*/React.createElement("option", {
+    value: ""
+  }, "この端末の記録" + (p.teamCode ? "(" + p.teamCode + ")" : "")), (isRemote && teamList.indexOf(team) < 0 ? [team].concat(teamList) : teamList).filter(t => t !== p.teamCode).map(t => /*#__PURE__*/React.createElement("option", {
+    key: t,
+    value: t
+  }, t)), /*#__PURE__*/React.createElement("option", {
+    value: "__new"
+  }, "別のチームコードを入れる…")), team === "__new" && /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 8,
+      marginTop: 8
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    value: teamInput,
+    onChange: e => setTeamInput(e.target.value),
+    onKeyDown: e => {
+      if (e.key === "Enter" && teamInput.trim()) openTeam(teamInput);
+    },
+    placeholder: "チームコード",
+    autoCapitalize: "off",
+    style: {
+      ...inputStyle,
+      flex: 1
+    }
+  }), /*#__PURE__*/React.createElement("button", {
+    onClick: () => openTeam(teamInput),
+    disabled: !teamInput.trim(),
+    style: {
+      ...S.smallPrimary,
+      opacity: teamInput.trim() ? 1 : 0.4
+    }
+  }, "読み込む")), isRemote && /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 8,
+      marginTop: 8,
+      fontSize: 13,
+      color: remote.error ? "#9A3B26" : "#5b6b60"
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      flex: 1
+    }
+  }, remote.loading ? "「" + team + "」の記録を読み込み中…" : remote.error ? "読み込めませんでした:" + remote.error : "「" + team + "」の記録 " + remote.works.length + " 件(" + remote.at + " 読込・見るだけで端末には保存しません)"), !remote.loading && /*#__PURE__*/React.createElement("button", {
+    onClick: () => openTeam(team),
+    style: S.smallSecondary
+  }, "再読込")), label("期間"), /*#__PURE__*/React.createElement("div", {
     style: {
       ...S.segWrap,
       marginBottom: 0
@@ -6241,64 +6534,105 @@ function RecordsTab(p) {
     }
   }, "印刷"))), list.length === 0 && /*#__PURE__*/React.createElement("p", {
     style: S.empty
-  }, p.works.some(w => w.reported) ? "この条件に合う記録はありません。" : "散布済の記録はまだありません。作業タブで「散布済」にすると、ここに並びます。"), list.slice(0, shown).map(w => {
-    const f = p.resolveWork(w);
-    const L = sprayVolumeL(w);
-    const by = workBy(w, p.recorder);
-    return /*#__PURE__*/React.createElement("div", {
-      key: w.id,
-      style: S.record
-    }, /*#__PURE__*/React.createElement("div", {
-      style: S.recordHead
-    }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("span", {
-      style: S.recordDate,
-      className: "num"
-    }, w.workDate || w.reportDate), /*#__PURE__*/React.createElement("button", {
+  }, isRemote ? remote.loading ? "読み込み中…" : "この条件に合う記録はありません。" : p.works.some(w => w.reported) ? "この条件に合う記録はありません。" : "散布済の記録はまだありません。作業タブで「散布済」にすると、ここに並びます。"), list.length > 0 && /*#__PURE__*/React.createElement("div", {
+    style: S.recTableWrap,
+    className: "rec-table-wrap"
+  }, /*#__PURE__*/React.createElement("table", {
+    style: S.recTable,
+    className: "num"
+  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, ["散布日", "圃場", "作物", "実績面積(" + areaSuffix(p.areaUnitKey) + ")", "薬剤(倍率)", "散布量(" + volSuffix(p.volUnitKey) + ")", "記録者", "備考"].map((h, i) => /*#__PURE__*/React.createElement("th", {
+    key: i,
+    style: {
+      ...S.recTh,
+      ...(i === 0 ? S.recStickyTh : {}),
+      ...(i === 3 || i === 5 ? {
+        textAlign: "right"
+      } : {})
+    }
+  }, h)))), /*#__PURE__*/React.createElement("tbody", null, list.slice(0, shown).map((w, ri) => {
+    const f = resolve(w);
+    const r = recordRow(w, f, p.recorder);
+    const bg = ri % 2 ? "#F6F8F3" : "#fff";
+    return /*#__PURE__*/React.createElement("tr", {
+      key: w.id
+    }, /*#__PURE__*/React.createElement("td", {
+      style: {
+        ...S.recTd,
+        ...S.recStickyTd,
+        background: bg,
+        whiteSpace: "nowrap"
+      }
+    }, r.date), /*#__PURE__*/React.createElement("td", {
+      style: {
+        ...S.recTd,
+        background: bg,
+        whiteSpace: "nowrap"
+      }
+    }, /*#__PURE__*/React.createElement("button", {
       // 圃場名を押すと、その圃場の履歴に絞り込む
       onClick: () => setField(recordFieldKey(w, f)),
       style: {
-        ...S.recordField,
-        marginLeft: 8,
         border: "none",
         background: "transparent",
         padding: 0,
         cursor: "pointer",
-        textDecoration: field ? "none" : "underline dotted",
-        textAlign: "left"
+        color: "#1C2B21",
+        fontWeight: 700,
+        fontSize: "inherit",
+        textAlign: "left",
+        textDecoration: field ? "none" : "underline dotted"
       },
       title: "この圃場の履歴を見る"
-    }, f.name, f.crop ? "(" + f.crop + ")" : "")), by && /*#__PURE__*/React.createElement("span", {
-      style: S.tdSub
-    }, by)), /*#__PURE__*/React.createElement("div", {
-      style: S.recordBody
-    }, /*#__PURE__*/React.createElement("div", {
-      style: S.recordTotal,
-      className: "num"
-    }, "散布 ", /*#__PURE__*/React.createElement("strong", null, dispVol(L, p.volUnitKey), " ", volSuffix(p.volUnitKey)), w.reportAreaA || f.areaA ? " ／ " + dispArea(w.reportAreaA || f.areaA, p.areaUnitKey) + " " + areaSuffix(p.areaUnitKey) : ""), (w.chems || []).map((c, i) => {
-      const ratio = parseFloat(c.ratio);
-      const unit = agriAmountUnit(c.form);
-      const amountL = ratio > 0 ? L / ratio : 0;
-      return /*#__PURE__*/React.createElement("div", {
-        key: i,
-        style: S.recordChem,
-        className: "num"
-      }, /*#__PURE__*/React.createElement("span", {
-        style: {
-          ...S.dot,
-          background: SWATCHES[i % SWATCHES.length]
-        }
-      }), c.name, /*#__PURE__*/React.createElement("span", {
-        style: S.tdSub
-      }, formLabel(c.form), c.ratio ? "・" + c.ratio + "倍" : ""), /*#__PURE__*/React.createElement("span", {
-        style: {
-          marginLeft: "auto",
-          fontWeight: 700
-        }
-      }, ratio > 0 ? fmtChemAmount(unit === "kg" ? amountL : amountL * 1000, unit) : "—"));
-    }), (w.reportMemo || w.memo) && /*#__PURE__*/React.createElement("div", {
-      style: S.memoLine
-    }, "備考:", w.reportMemo || w.memo)));
-  }), list.length > shown && /*#__PURE__*/React.createElement("button", {
+    }, r.field)), /*#__PURE__*/React.createElement("td", {
+      style: {
+        ...S.recTd,
+        background: bg,
+        whiteSpace: "nowrap"
+      }
+    }, r.crop), /*#__PURE__*/React.createElement("td", {
+      style: {
+        ...S.recTd,
+        background: bg,
+        textAlign: "right",
+        whiteSpace: "nowrap"
+      }
+    }, r.areaA !== "" ? dispArea(r.areaA, p.areaUnitKey) : ""), /*#__PURE__*/React.createElement("td", {
+      style: {
+        ...S.recTd,
+        background: bg,
+        minWidth: 150
+      }
+    }, r.chems.length ? r.chems.map((c, i) => /*#__PURE__*/React.createElement("div", {
+      key: i,
+      style: {
+        whiteSpace: "nowrap"
+      }
+    }, c.name, c.ratio && /*#__PURE__*/React.createElement("span", {
+      style: {
+        color: "#66756a"
+      }
+    }, " ", c.ratio, "倍"))) : "—"), /*#__PURE__*/React.createElement("td", {
+      style: {
+        ...S.recTd,
+        background: bg,
+        textAlign: "right",
+        whiteSpace: "nowrap",
+        fontWeight: 700
+      }
+    }, dispVol(r.sprayL, p.volUnitKey)), /*#__PURE__*/React.createElement("td", {
+      style: {
+        ...S.recTd,
+        background: bg,
+        whiteSpace: "nowrap"
+      }
+    }, r.by), /*#__PURE__*/React.createElement("td", {
+      style: {
+        ...S.recTd,
+        background: bg,
+        minWidth: 120
+      }
+    }, r.memo));
+  })))), list.length > shown && /*#__PURE__*/React.createElement("button", {
     onClick: () => setShown(shown + RECORD_PAGE),
     style: {
       ...S.smallSecondary,
@@ -6600,6 +6934,28 @@ const sprayVolumeL = work => work.reported && parseFloat(work.sprayedL) > 0 ? pa
 // (chemWarnings の作期判定と同じ理由)。
 // 他の端末の記録も、共有で受け取っていればここに入る。
 const recordFieldKey = (w, f) => w.fieldId != null ? "id:" + w.fieldId : "name:" + (f && f.name || "");
+// 防除記録の表の1行(v9.51)。列はスプレッドシートの「防除記録」シートと同じ並び:
+// 散布日・圃場・作物・実績面積・薬剤(倍率)・散布量・記録者・備考
+const recordRow = (w, f, recorder) => ({
+  date: String(w.workDate || w.reportDate || ""),
+  field: f && f.name || "(不明)",
+  crop: f && f.crop || "",
+  areaA: w.reportAreaA || f && f.areaA || "",
+  chems: (w.chems || []).filter(c => c && c.name).map(c => ({
+    name: String(c.name),
+    ratio: c.ratio ? String(c.ratio) : ""
+  })),
+  sprayL: sprayVolumeL(w),
+  by: workBy(w, recorder),
+  memo: String(w.reportMemo || w.memo || "")
+});
+// 防除記録タブで見たことのあるチームコード。次に開いたとき選べるように覚える
+const RECORD_TEAMS_KEY = "tankmix:recordteams";
+const rememberRecordTeam = (list, team) => {
+  const t = String(team || "").trim();
+  if (!t) return list || [];
+  return [t].concat((list || []).filter(x => x !== t)).slice(0, 10);
+};
 function filterRecords(works, resolveWork, opt) {
   const o = opt || {};
   const q = normalizeChemName(o.chem || "").toLowerCase();
@@ -10462,7 +10818,18 @@ function SettingsTab(p) {
       width: "100%",
       marginTop: 12
     }
-  }, "接続テスト"), !(p.backend === "supabase") && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
+  }, "接続テスト"), p.backend === "supabase" && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
+    onClick: p.importFromGas,
+    disabled: p.syncing,
+    style: {
+      ...S.secondaryBtn,
+      width: "100%",
+      marginTop: 8,
+      opacity: p.syncing ? 0.5 : 1
+    }
+  }, "📥 スプレッドシートの記録を取り込む"), /*#__PURE__*/React.createElement("p", {
+    style: S.note
+  }, "GASのスプレッドシート(圃場マスタ・作業・薬剤マスタ)にある、このチームの記録をSupabaseへ写します。移行のときにチームで1台が1回押せば足ります。何度押しても二重には入りません。Supabaseで既に直された行は上書きしません。スプレッドシート側は書き換えないので、元の記録はそのまま残ります。「防除記録」シートは作業から作り直せるので写しません(Supabaseでは作業から台帳を出します)。")), !(p.backend === "supabase") && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
     onClick: p.ledgerCheck,
     style: {
       ...S.smallSecondary,
@@ -14118,6 +14485,51 @@ const S = {
     lineHeight: 1.8,
     textAlign: "center",
     padding: "24px 8px"
+  },
+  // 防除記録の表(v9.51)。横に長いので枠の中だけ横に流し、散布日の列は左に貼り付ける
+  recTableWrap: {
+    overflowX: "auto",
+    WebkitOverflowScrolling: "touch",
+    marginTop: 10,
+    border: "1px solid #D3DCCB",
+    borderRadius: 6
+  },
+  recTable: {
+    width: "100%",
+    borderCollapse: "separate",
+    borderSpacing: 0,
+    fontSize: 13,
+    lineHeight: 1.45,
+    color: "#1C2B21"
+  },
+  recTh: {
+    position: "sticky",
+    top: 0,
+    background: "#EAF0E5",
+    color: "#3D4A41",
+    fontWeight: 700,
+    textAlign: "left",
+    padding: "7px 8px",
+    borderBottom: "1px solid #C9D4C0",
+    borderRight: "1px solid #DCE4D6",
+    whiteSpace: "nowrap",
+    zIndex: 1
+  },
+  recStickyTh: {
+    left: 0,
+    zIndex: 2
+  },
+  recTd: {
+    padding: "6px 8px",
+    borderBottom: "1px solid #E4EADF",
+    borderRight: "1px solid #EEF2EA",
+    verticalAlign: "top"
+  },
+  recStickyTd: {
+    position: "sticky",
+    left: 0,
+    zIndex: 1,
+    boxShadow: "1px 0 0 #DCE4D6"
   },
   record: {
     border: "1.5px solid #E4EAE0",

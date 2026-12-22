@@ -39,7 +39,7 @@ const EXPORTS = [
   "DUP_NEAR_RATIO", "DUP_NEAR_MIN_M", "DUP_AREA_RATIO",
   "computeMixDose",
   "recordFieldKey", "filterRecords", "summarizeRecords", "fmtChemAmount", "worksToCSV",
-  "SB_URL", "SB_KEY", "SB_REPORT_KEYS", "sbStable", "sbHash", "sbGroups", "sbTouch", "sbAdoptRow", "makeSbBackend",
+  "SB_URL", "SB_KEY", "SB_REPORT_KEYS", "sbStable", "sbHash", "sbGroups", "sbTouch", "sbAdoptRow", "makeSbBackend", "gasPullToSbItems", "recordRow", "rememberRecordTeam",
 ];
 
 // 末尾の描画開始行を差し替える。ここが変わったらテスト側も直すこと
@@ -3107,6 +3107,59 @@ const sbAsync = async () => {
   const C = device(srv2, "C");
   await Promise.all([C.call({ type: "pull" }), C.call({ type: "pull" }), C.call({ type: "ping" })]);
   eq("SB送受 同時に呼んでも匿名ユーザーは1人", [...srv2.members].length, 1);
+  // ── スプレッドシートからの取り込み(v9.50) ──
+  const gj = {
+    ok: true,
+    fields: [{ id: 1, name: "田1", polygon: [[1, 2]], updatedAt: "2026-05-01T00:00:00Z", serverAt: "x", deleted: false }, { id: NaN, name: "壊れ" }],
+    works: [
+      { id: 11, workDate: "2026-06-01", fieldId: 1, status: "done", sprayedL: 30, reportedAt: "2026-06-01", reportedAtTime: "2026-06-01T03:00:00.000Z", serverAt: "x", deleted: false, chems: [] },
+      { id: 12, workDate: "", fieldId: 1, status: "planned" },
+      { id: 13, workDate: "", fieldId: 0, deleted: true }
+    ],
+    chems: [{ id: "スタークル", name: "スタークル", use: "insecticide", serverAt: "x", deleted: false }]
+  };
+  const gi = t.gasPullToSbItems(gj);
+  eq("取込 壊れたIDの圃場は入れない", gi.fields.map(f => f.id), [1]);
+  eq("取込 GASの時刻は外す", "serverAt" in gi.fields[0], false);
+  eq("取込 実績入力日時は時刻つきに戻す", gi.works[0].reportedAt, "2026-06-01T03:00:00.000Z");
+  eq("取込 reportedAtTime は外す", "reportedAtTime" in gi.works[0], false);
+  eq("取込 作業日の無い作業は入れず、削除の印は残す", gi.works.map(w => w.id), [11, 13]);
+  eq("取込 薬剤", gi.chems.map(c => c.id), ["スタークル"]);
+  eq("取込 空の応答でも落ちない", t.gasPullToSbItems({}), { fields: [], works: [], chems: [] });
+  // 取り込みを2回押しても二重に入らず、Supabaseで直された行は上書きしない
+  const srv3 = fakeSupabase();
+  const D = device(srv3, "D");
+  const r1 = await D.call({ type: "pushWorks", items: gi.works });
+  eq("取込 1回目は全部入る", [r1.ok, r1.conflicts, r1.same], [true, 0, 0]);
+  const r2 = await D.call({ type: "pushWorks", items: gi.works.filter(w => !w.deleted) });
+  eq("取込 2回目は送らない", [r2.ok, r2.same, r2.conflicts], [true, 1, 0]);
+  const E = device(srv3, "E");
+  await E.pull();
+  E.edit("11", { memo: "Supabaseで直した" }, "2026-06-02T00:00:00Z");
+  await E.push();
+  const F = device(srv3, "F");
+  const r3 = await F.call({ type: "pushWorks", items: gi.works.filter(w => !w.deleted) });
+  eq("取込 別の端末から押しても、Supabaseで直した行は残す", [r3.conflicts, srv3.tbl.works["T|11"].data.memo], [1, "Supabaseで直した"]);
+  // ── 防除記録の表とチーム切り替え(v9.51) ──
+  const rr = t.recordRow({ workDate: "2026-06-01", reported: true, sprayedL: 30, reportAreaA: 20, chems: [{ name: "スタークル", ratio: 1000 }, { name: "" }], by: "藤本", fromTeam: true, reportMemo: "風弱" }, { name: "田1", crop: "米", areaA: 25 }, "自分");
+  eq("表 1行の列", [rr.date, rr.field, rr.crop, rr.areaA, rr.chems, rr.sprayL, rr.by, rr.memo], ["2026-06-01", "田1", "米", 20, [{ name: "スタークル", ratio: "1000" }], 30, "藤本", "風弱"]);
+  eq("表 実績面積が無ければ圃場の面積", t.recordRow({ workDate: "2026-06-01", reported: true }, { name: "田2", areaA: 25 }, "").areaA, 25);
+  eq("表 実績メモが無ければ予定の備考", t.recordRow({ memo: "予定の備考" }, null, "").memo, "予定の備考");
+  eq("チーム 覚える順は新しい順で重複なし", t.rememberRecordTeam(["A", "B"], "B"), ["B", "A"]);
+  eq("チーム 空は覚えない", t.rememberRecordTeam(["A"], " "), ["A"]);
+  eq("チーム 10件まで", t.rememberRecordTeam(["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"], "X").length, 10);
+  // 別のチームを読んでも、この端末の同期の状態(cursor・rev)は変わらない
+  const srv4 = fakeSupabase();
+  const G = device(srv4, "G");
+  G.edit("1", { status: "done", sprayedL: 10, by: "G" }, "2026-06-01T00:00:00Z");
+  await G.push();
+  await G.pull();
+  const before = G.store.getItem("tankmix:sbstate");
+  const tw = await G.call({ type: "teamWorks", team: "Other" });
+  eq("チーム 別チームの散布済を読む", [tw.ok, Array.isArray(tw.works)], [true, true]);
+  eq("チーム 読んでも同期の状態は変わらない", G.store.getItem("tankmix:sbstate"), before);
+  const tw0 = await G.call({ type: "teamWorks", team: "" });
+  eq("チーム 空のコードは読まない", tw0.ok, false);
 };
 
 // ── 結果 ─────────────────────────────────────────────
