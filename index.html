@@ -79,6 +79,38 @@
   .settings-list > section { border-radius: 0 !important; border-top-width: 0 !important; }
   .settings-list > section:first-child { border-radius: 8px 8px 0 0 !important; border-top-width: 1px !important; }
   .settings-list > section:last-child { border-radius: 0 0 8px 8px !important; }
+  /* 防除記録タブ(v9.56)。タブレット・ノートPCでは本文を広げ、表が横に収まるようにする */
+  @media (min-width: 800px) {
+    .app-shell.tab-records { --shell-w: min(1280px, 100%); }
+  }
+  /* 表のときは圃場名の列が細くなりすぎないようにする */
+  @media (min-width: 800px) { .rec-table td:nth-child(2) { min-width: 8em; } }
+  /* タブレット(800〜1099px)では、長い薬剤名を折り返して表を枠に収める */
+  @media (min-width: 800px) and (max-width: 1099px) {
+    .rec-table td > div { white-space: normal !important; }
+    .rec-table td, .rec-table th { padding-left: 6px !important; padding-right: 6px !important; }
+    .rec-table td:last-child { min-width: 96px !important; }
+    .rec-table td:nth-child(3) { white-space: normal !important; max-width: 7em !important; }
+  }
+  /* スマホ・小さいタブレット縦(799px以下)では表を1件ずつのカードにする。横に流さず、はみ出さない。
+     列は app.js の inline style なので !important で上書きする */
+  @media screen and (max-width: 799px) {
+    .rec-table-wrap { overflow: visible !important; border: none !important; }
+    .rec-table, .rec-table tbody { display: block; width: 100%; }
+    .rec-table thead { display: none; }
+    .rec-table tr { display: block; border: 1px solid #D3DCCB; border-radius: 8px; padding: 8px 12px;
+                    margin-bottom: 8px; background: #fff; }
+    .rec-table td { display: grid; grid-template-columns: 6.5em minmax(0, 1fr); column-gap: 10px; padding: 3px 0 !important; border: none !important;
+                    position: static !important; background: transparent !important; box-shadow: none !important;
+                    white-space: normal !important; text-align: left !important; min-width: 0 !important;
+                    max-width: none !important; overflow-wrap: anywhere; }
+    .rec-table td > div { white-space: normal !important; }
+    .rec-table td::before { content: attr(data-label); grid-row: 1 / span 20; color: #66756a; font-weight: 600; }
+    .rec-table td > * { grid-column: 2; }
+    .rec-table td:empty { display: none; }
+    /* 合計の4つの数字は2列×2段にする */
+    .rec-totals { display: grid !important; grid-template-columns: 1fr 1fr; }
+  }
   @media print {
     .no-print, nav { display: none !important; }
     body { background: #fff; }
