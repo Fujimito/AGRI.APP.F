@@ -39,7 +39,7 @@ const EXPORTS = [
   "DUP_NEAR_RATIO", "DUP_NEAR_MIN_M", "DUP_AREA_RATIO",
   "computeMixDose",
   "recordFieldKey", "filterRecords", "summarizeRecords", "fmtChemAmount", "worksToCSV",
-  "SB_URL", "SB_KEY", "SB_REPORT_KEYS", "sbStable", "sbHash", "sbGroups", "sbTouch", "sbAdoptRow", "makeSbBackend", "gasPullToSbItems", "recordRow", "rememberRecordTeam", "runMirror", "mirrorDiff", "SB_MIRROR_KINDS",
+  "SB_URL", "SB_KEY", "SB_REPORT_KEYS", "sbStable", "sbHash", "sbGroups", "sbTouch", "sbAdoptRow", "makeSbBackend", "gasPullToSbItems", "recordRow", "rememberRecordTeam", "runMirror", "mirrorDiff", "SB_MIRROR_KINDS", "runSheetMirror", "sheetMirrorSeed",
 ];
 
 // 末尾の描画開始行を差し替える。ここが変わったらテスト側も直すこと
@@ -2991,11 +2991,11 @@ const fakeSupabase = () => {
       });
       return res(200, out);
     }
-    const dm = path.match(/^\/rest\/v1\/tm_(fields|works|chems)\?select=id,deleted,data&team=eq\.([^&]*)/);
+    const dm = path.match(/^\/rest\/v1\/tm_(fields|works|chems)\?select=id,rev,deleted,data&team=eq\.([^&]*)/);
     if (dm) {
       const team = decodeURIComponent(dm[2]);
       if (!member(team)) return res(200, []);
-      return res(200, Object.keys(tbl[dm[1]]).filter(key => key.startsWith(team + "|")).map(key => ({ id: tbl[dm[1]][key].id, deleted: tbl[dm[1]][key].deleted, data: tbl[dm[1]][key].data })));
+      return res(200, Object.keys(tbl[dm[1]]).filter(key => key.startsWith(team + "|")).map(key => ({ id: tbl[dm[1]][key].id, rev: tbl[dm[1]][key].rev, deleted: tbl[dm[1]][key].deleted, data: tbl[dm[1]][key].data })));
     }
     if (path.startsWith("/rest/v1/tm_works?")) {
       return res(200, Object.values(tbl.works).filter(r => !r.deleted).map(r => ({ id: r.id, data: r.data })));
@@ -3211,6 +3211,43 @@ const sbAsync = async () => {
     const m5 = await t.runMirror({ sb: failSb, store: store5, team: "M", gasPull });
     const m6 = await run(false);
     eq("写し 失敗したら次回は同じところから", [m5.ok, pulls[pulls.length - 1], m6.sent.fields], [false, "2026-06-03T00:00:00Z", 1]);
+  }
+  // ── 切り替え(baseline)とスプレッドシートへの写し(v9.53) ──
+  {
+    const srv6 = fakeSupabase();
+    const office = device(srv6, "O");   // 既に Supabase を使っている端末
+    office.edit("w1", { memo: "初め" }, "2026-06-01T00:00:00Z");
+    office.edit("w2", { memo: "消す" }, "2026-06-01T00:00:00Z");
+    await office.push();
+    // 切り替える端末: 手元に、まだ送っていない w1 の編集がある
+    const sw = device(srv6, "W");
+    sw.local.set("w1", { id: "w1", workDate: "2026-06-01", fieldId: 1, status: "planned", chems: [], sprayedL: 0, by: "", memo: "切替前の編集", updatedAt: "2026-06-02T00:00:00Z", pushedAt: "2026-06-01T00:00:00Z" });
+    const bl = await sw.call({ type: "baseline" });
+    const st6 = JSON.parse(sw.store.getItem("tankmix:sbstate"));
+    eq("切替 今の中身を覚える", [bl.ok, st6.cursor > 0, !!st6.rows.works.w1, !!st6.rows.works.w2], [true, true, true, true]);
+    const pw = await sw.push();
+    eq("切替 まだ送っていなかった編集は重ならずに入る", [pw.conflicts, srv6.tbl.works["T|w1"].data.memo], [0, "切替前の編集"]);
+    // スプレッドシートへの写し
+    t.sheetMirrorSeed(sw.store, "T", bl.cursor, bl.rows);
+    const sent = [];
+    let gasOk = true;
+    const gasPush = async (type, items) => { if (!gasOk) return null; sent.push([type, items.map(x => [String(x.id), !!x.deleted, x.memo])]); return { ok: true }; };
+    const runS = () => t.runSheetMirror({ sb: { call: b => sw.call(b) }, store: sw.store, team: "T", gasPush });
+    const s1 = await runS();
+    eq("写し(シート) 切り替えたあとの変更だけ送る", [s1.ok, sent], [true, [["pushWorks", [["w1", false, "切替前の編集"]]]]]);
+    const s2 = await runS();
+    eq("写し(シート) 変わっていなければ送らない", [s2.sent.works, sent.length], [0, 1]);
+    // 他の端末の変更と削除も写す
+    office.edit("w3", { memo: "新しい" }, "2026-06-03T00:00:00Z");
+    await office.push();
+    await office.call({ type: "pushWorks", items: [{ id: "w2", deleted: true, updatedAt: "2026-06-03T00:00:00Z" }] });
+    gasOk = false;
+    const s3 = await runS();
+    gasOk = true;
+    const s4 = await runS();
+    const last = sent[sent.length - 1];
+    eq("写し(シート) 止まったら次回やり直す", [s3.ok, s4.ok, last[0], last[1].sort()], [false, true, "pushWorks", [["w2", true, "消す"], ["w3", false, "新しい"]]]);
+    eq("写し(シート) 位置が無ければ写さない", (await t.runSheetMirror({ sb: { call: b => sw.call(b) }, store: memStore(), team: "T", gasPush })).ok, false);
   }
   // ── 防除記録の表とチーム切り替え(v9.51) ──
   const rr = t.recordRow({ workDate: "2026-06-01", reported: true, sprayedL: 30, reportAreaA: 20, chems: [{ name: "スタークル", ratio: 1000 }, { name: "" }], by: "藤本", fromTeam: true, reportMemo: "風弱" }, { name: "田1", crop: "米", areaA: 25 }, "自分");

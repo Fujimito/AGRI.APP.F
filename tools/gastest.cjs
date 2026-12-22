@@ -1752,6 +1752,29 @@ const F2 = {
   eq("台帳が2行になる", lg.getLastRow(), 3);
 }
 
+// ─────────── Supabase の一時停止を防ぐ(v9.53) ───────────
+{
+  const ctx = makeContext({});
+  const calls = [], trig = [];
+  ctx.UrlFetchApp = { fetch: (u, o) => { calls.push([u, o]); return { getResponseCode: () => 200, getContentText: () => '"2026-12-22T00:00:00Z"' }; } };
+  const mk = h => ({ getHandlerFunction: () => h });
+  ctx.ScriptApp = {
+    getProjectTriggers: () => trig.slice(),
+    deleteTrigger: t => trig.splice(trig.indexOf(t), 1),
+    newTrigger: h => ({ timeBased: () => ({ everyDays: () => ({ atHour: () => ({ create: () => { trig.push(mk(h)); } }) }) }) }),
+  };
+  trig.push(mk("keepSupabaseAlive"), mk("other"));
+  ctx.read("installSupabaseKeepAlive()");
+  eq("keepAlive 入れ直しても1つだけ", trig.map(t => t.getHandlerFunction()).sort(), ["keepSupabaseAlive", "other"]);
+  eq("keepAlive tm_ping を公開鍵で呼ぶ", [calls.length, calls[0][0].endsWith("/rpc/tm_ping"), calls[0][1].headers.apikey.startsWith("sb_publishable_")], [1, true, true]);
+  ctx.UrlFetchApp.fetch = () => ({ getResponseCode: () => 503, getContentText: () => "down" });
+  let threw = false;
+  try { ctx.read("keepSupabaseAlive()"); } catch (e) { threw = /503/.test(String(e.message)); }
+  eq("keepAlive 失敗は例外で履歴に残す", threw, true);
+  ctx.read("removeSupabaseKeepAlive()");
+  eq("keepAlive 外すと消える", trig.map(t => t.getHandlerFunction()), ["other"]);
+}
+
 // ─────────── 結果 ───────────
 if (fails.length) {
   console.error("\n  ✗ " + fails.length + " 件失敗 / " + (pass + fails.length) + " 件中\n");
