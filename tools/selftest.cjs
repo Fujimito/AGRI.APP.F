@@ -3080,3 +3080,18 @@ sbAsync().then(finish, e => { fails.push("SB送受 例外 " + (e && e.stack || e
   // 一括で外すときに、無い関数を呼んで落ちていた
   eq("deleteAllToday が無い関数を呼ばない", /const deleteAllToday[\s\S]{0,400}setSelMode/.test(src), false);
 }
+
+// ── v9.59: 調合電卓に本日の薬剤を読み込む／調合プリセットを画面から外す ──────────
+{
+  eq("調合電卓に本日の薬剤を使うボタンがある", src.includes('"の薬剤を使う"') && src.includes("onClick: p.loadDayChems,"), true);
+  eq("本日の薬剤は validDayChems から読み込む", /const loadDayChems = \(\) => \{[\s\S]{0,300}validDayChems\.map/.test(src), true);
+  eq("調合電卓へ作業タブの薬剤を渡す", src.includes("dayChems: validDayChems,"), true);
+  eq("電卓で直しても作業タブの薬剤は書き換えない", /const loadDayChems[\s\S]{0,600}setDayChems|fillDayChems\(p\.chems/.test(src), false);
+  eq("調合プリセットの欄は無い", src.includes("調合プリセット(薬剤の組み合わせ)"), false);
+  eq("⭐プリセットのボタンは無い", src.includes("p.presets"), false);
+  eq("プリセットの保存・読込の関数は無い", /const (savePreset|loadPreset|deletePreset) =/.test(src), false);
+  eq("端末のプリセットは消さない", src.includes('removeItem("tankmix:presets")'), false);
+  eq("タブ名は「登録薬剤」", src.includes('[["calc", "調合電卓"], ["chem", "登録薬剤"]]'), true);
+  // 2列の欄が中の選択欄に押し広げられてはみ出さない
+  eq("2列の欄は minmax(0, 1fr)", src.includes('gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",'), true);
+}
