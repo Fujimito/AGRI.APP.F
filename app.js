@@ -15,7 +15,7 @@ const {
 
 // 表示用のアプリ版数。更新を配布するときは sw.js の CACHE_VERSION も同じ番号に上げる
 // (キャッシュが切り替わらないと、画面の版数だけ新しくなって中身が古いままになる)
-const APP_VERSION = "v9.58";
+const APP_VERSION = "v9.59";
 // 地図ラベル(LeafletのTooltipはHTML文字列として解釈されるため、
 // 圃場名・作物名に記号が含まれてもタグとして実行されないようエスケープする)
 function escapeHtml(s) {
@@ -2069,7 +2069,8 @@ function App() {
     return next;
   });
   const [lastMix, setLastMix] = useState(() => load("tankmix:lastmix", null));
-  const [presets, setPresets] = useState(() => load("tankmix:presets", []));
+  // v9.59: 調合プリセットは画面から外した(「前回と同じ」で足りていた)。
+  // 端末に残っている tankmix:presets は消さずにそのまま置いておく
   const [crops, setCrops] = useState(() => load("tankmix:crops", []));
   const [workDate, setWorkDate] = useState(today());
   // 作業タブで入力する「この日に使用した薬剤」。{date, chems:[{id,name,form,use,ratio}]}
@@ -2441,10 +2442,6 @@ function App() {
     })), load("tankmix:chemmaster", []));
     setChemMaster(stamped);
     save("tankmix:chemmaster", stamped);
-  };
-  const setPresetsSave = next => {
-    setPresets(next);
-    save("tankmix:presets", next);
   };
   const setCropsSave = next => {
     setCrops(next);
@@ -3845,52 +3842,6 @@ function App() {
       flash("削除に失敗しました");
     }
   };
-  const savePreset = () => {
-    // 倍率が入っている薬剤だけを保存する(空欄の行が「(無名)」として混ざるのを防ぐ)
-    const valid = calc.filter(c => c.valid);
-    if (valid.length === 0) {
-      flash("薬剤名と希釈倍率を入力してください");
-      return;
-    }
-    const input = prompt("プリセット名を入力してください", "調合セット");
-    if (input === null) return;
-    const name = input.trim();
-    if (!name) {
-      flash("プリセット名を入力してください");
-      return;
-    }
-    const chemList = valid.map(c => ({
-      name: c.name || "(無名)",
-      form: c.form,
-      use: c.use || "other",
-      ratio: c.ratio
-    }));
-    // 同名のプリセットがあるときは、増やさずに上書きするか確認する
-    const exists = presets.find(p => p.name === name);
-    if (exists) {
-      if (!confirm("「" + name + "」は既にあります。内容を上書きしますか？")) return;
-      setPresetsSave(presets.map(p => p.name === name ? {
-        ...p,
-        chems: chemList
-      } : p));
-      flash("プリセット「" + name + "」を更新しました");
-      return;
-    }
-    setPresetsSave([{
-      id: newId(),
-      name,
-      chems: chemList
-    }, ...presets]);
-    flash("プリセット「" + name + "」を保存しました");
-  };
-  const loadPreset = p => {
-    setChems(p.chems.map(c => ({
-      ...c,
-      id: uid++
-    })));
-    setTab("calc");
-    flash("「" + p.name + "」を読み込みました");
-  };
   const loadLastMix = () => {
     if (!lastMix || lastMix.length === 0) {
       flash("前回の調合がありません");
@@ -3902,7 +3853,22 @@ function App() {
     })));
     flash("前回と同じ薬液を読み込みました");
   };
-  const deletePreset = id => setPresetsSave(presets.filter(p => p.id !== id));
+  // 作業タブで決めたこの日の薬剤を、そのまま調合電卓の薬剤欄へ入れる(v9.59)。
+  // 以前は同じ薬剤を作業タブと調合タブの2か所で入れていた
+  const loadDayChems = () => {
+    if (validDayChems.length === 0) {
+      flash("この日の薬剤がまだ入っていません");
+      return;
+    }
+    setChems(validDayChems.map(c => ({
+      ...newChem(),
+      name: c.name,
+      form: c.form || "sc",
+      use: c.use || "other",
+      ratio: c.ratio
+    })));
+    flash("本日の薬剤を読み込みました");
+  };
   const deleteChemMaster = name => {
     // 消したこと自体を送らないと、他の端末から次の同期で復活する
     const gone = chemMaster.filter(c => c.name === name);
@@ -4147,17 +4113,17 @@ function App() {
     over,
     ready,
     mixOrder,
-    savePreset,
     chemMaster,
     lastMix,
     loadLastMix,
+    // 作業タブで決めたこの日の薬剤(v9.59)
+    dayChems: validDayChems,
+    workDate,
+    loadDayChems,
     // 調合タブの「🧪 薬剤」側で使う(旧データベースタブの中身)
     addChemMaster,
     deleteChemMaster,
-    editChemMaster,
-    presets,
-    loadPreset,
-    deletePreset
+    editChemMaster
   }), tab === "work" && /*#__PURE__*/React.createElement(WorkTab, {
     works,
     fields: fieldsShown,
@@ -4183,7 +4149,6 @@ function App() {
     syncing,
     exportCSV,
     gasUrl: SB_URL,
-    presets,
     lastMix,
     chemMaster,
     dayRate,
@@ -4364,10 +4329,38 @@ function CalcTab(p) {
     if (pickFor === "new") p.addChemFromMaster(m);else p.applyChemMaster(pickFor, m);
     setPickFor(null);
   };
+  // 作業タブで決めたこの日の薬剤(v9.59)。電卓の欄と同じなら「同じです」とだけ出し、
+  // 違えば1回で読み込めるボタンを出す。電卓で直した内容は作業タブへは戻さない
+  // (記録に残るのは作業タブの薬剤なので、電卓での試し計算で書き換わらないように)
+  const dayList = p.dayChems || [];
+  const chemSig = list => (list || []).filter(c => (c.name || "").trim() && parseFloat(c.ratio) > 0).map(c => c.name.trim() + "@" + parseFloat(c.ratio)).join("|");
+  const daySame = dayList.length > 0 && chemSig(dayList) === chemSig(p.chems);
+  const dayNames = dayList.map(c => c.name + " " + c.ratio + "倍").join("・");
+  const dayChemBox = () => dayList.length === 0 ? null : daySame ? React.createElement("div", {
+    style: S.dayChemSame,
+    className: "num"
+  }, "✓ ", dateLabel(p.workDate), "の薬剤と同じです(", dayNames, ")") : React.createElement("button", {
+    onClick: p.loadDayChems,
+    style: S.dayChemUse
+  }, React.createElement("span", {
+    style: {
+      display: "block",
+      fontSize: 15,
+      fontWeight: 800
+    }
+  }, "🚁 ", dateLabel(p.workDate), "の薬剤を使う"), React.createElement("span", {
+    style: {
+      display: "block",
+      fontSize: 12.5,
+      fontWeight: 600,
+      marginTop: 2
+    },
+    className: "num"
+  }, dayNames));
   return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     style: S.segWrap,
     className: "no-print"
-  }, [["calc", "調合電卓"], ["chem", "薬剤・プリセット"]].map(v => /*#__PURE__*/React.createElement("button", {
+  }, [["calc", "調合電卓"], ["chem", "登録薬剤"]].map(v => /*#__PURE__*/React.createElement("button", {
     key: v[0],
     onClick: () => chooseView(v[0]),
     style: {
@@ -4379,9 +4372,6 @@ function CalcTab(p) {
     addChemMaster: p.addChemMaster,
     deleteChemMaster: p.deleteChemMaster,
     editChemMaster: p.editChemMaster,
-    presets: p.presets,
-    loadPreset: p.loadPreset,
-    deletePreset: p.deletePreset,
     volUnitKey: p.volUnitKey
   }) : /*#__PURE__*/React.createElement(React.Fragment, null, pickFor !== null && /*#__PURE__*/React.createElement(ChemPickModal, {
     chemMaster: p.chemMaster,
@@ -4484,7 +4474,7 @@ function CalcTab(p) {
   }, "薬剤(名前・剤型・希釈倍率)"), p.lastMix && p.lastMix.length > 0 && /*#__PURE__*/React.createElement("button", {
     onClick: p.loadLastMix,
     style: S.recallBtn
-  }, "↩ 前回と同じ薬液")), /*#__PURE__*/React.createElement("datalist", {
+  }, "↩ 前回と同じ薬液")), dayChemBox(), /*#__PURE__*/React.createElement("datalist", {
     id: "chemlist"
   }, p.chemMaster.map(m => /*#__PURE__*/React.createElement("option", {
     key: m.name,
@@ -4787,7 +4777,7 @@ function CalcTab(p) {
     style: S.note
   }, "※ 一般的な剤型順の目安です。", /*#__PURE__*/React.createElement("strong", null, "混用可否と順序は必ず各薬剤のラベル・メーカー指示を優先"), "してください。")), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "ここはタンク1杯分を計算するための電卓です。その日に使う薬剤は「🚁作業予定・進捗確認」タブの「この日に使用した薬剤」に入力します(圃場ごとに当てる操作はありません。実績を入れた時点で、その日の薬液がその圃場の記録になります)。"))));
+  }, "タンク1杯分を計算する電卓です。記録に残る薬剤は「🚁作業予定・進捗確認」の「②薬剤」で決めます。"))));
 }
 // ═══════════════════ 混用投下量の計算(v9.43) ═══════════════════
 // 複数の農薬を1タンクに混用してドローン散布するときの、投下量(散布液量 V, L/10a)・
@@ -5673,13 +5663,13 @@ function WorkTab(p) {
       ...S.addBtnBlue,
       marginTop: 0
     }
-  }, "📋 登録薬剤から追加")), (p.presets.length > 0 || p.lastMix && p.lastMix.length > 0) && /*#__PURE__*/React.createElement("div", {
+  }, "📋 登録薬剤から追加")), p.lastMix && p.lastMix.length > 0 && /*#__PURE__*/React.createElement("div", {
     style: {
       marginTop: 12
     }
   }, /*#__PURE__*/React.createElement("div", {
     style: S.smallLabel
-  }, "よく使う組み合わせから読み込む"), p.lastMix && p.lastMix.length > 0 && /*#__PURE__*/React.createElement("button", {
+  }, "前回の薬液から読み込む"), /*#__PURE__*/React.createElement("button", {
     onClick: () => {
       p.fillDayChems(p.lastMix);
       setDayChemsOpen(false);
@@ -5689,18 +5679,7 @@ function WorkTab(p) {
       ...S.applyChemBtn,
       marginTop: 6
     }
-  }, "↩ 前回と同じ薬液（", p.lastMix.map(c => (c.name || "無名") + " " + c.ratio + "倍").join("・"), "）"), p.presets.map(pr => /*#__PURE__*/React.createElement("button", {
-    key: pr.id,
-    onClick: () => {
-      p.fillDayChems(pr.chems);
-      setDayChemsOpen(false);
-      goNext("chems");
-    },
-    style: {
-      ...S.applyChemBtn,
-      marginTop: 6
-    }
-  }, "⭐ ", pr.name, "（", pr.chems.map(c => (c.name || "無名") + " " + c.ratio + "倍").join("・"), "）")))), /*#__PURE__*/React.createElement("button", {
+  }, "↩ 前回と同じ薬液（", p.lastMix.map(c => (c.name || "無名") + " " + c.ratio + "倍").join("・"), "）"))), /*#__PURE__*/React.createElement("button", {
     // 「閉じる」は ② の節と一緒に置いていたので、節ごと消したときに
     // 巻き添えで無くなっていた(v9.33)。v9.33 で戻したときに
     // dayChemsOpen の外へ出てしまい、常に出るのに押しても何も起きない
@@ -6663,7 +6642,7 @@ function ChemPickModal(p) {
     style: S.cardLabel
   }, "薬剤を追加"), p.chemMaster.length === 0 ? /*#__PURE__*/React.createElement("p", {
     style: S.empty
-  }, "まだ薬剤が登録されていません。", /*#__PURE__*/React.createElement("br", null), "上の「薬剤・プリセット」で登録するか、下の「手入力で追加」からどうぞ。") : /*#__PURE__*/React.createElement(React.Fragment, null, p.chemMaster.length > 4 && /*#__PURE__*/React.createElement("input", {
+  }, "まだ薬剤が登録されていません。", /*#__PURE__*/React.createElement("br", null), "上の「登録薬剤」で登録するか、下の「手入力で追加」からどうぞ。") : /*#__PURE__*/React.createElement(React.Fragment, null, p.chemMaster.length > 4 && /*#__PURE__*/React.createElement("input", {
     value: q,
     placeholder: "🔍 薬剤名・種類で検索",
     onChange: e => setQ(e.target.value),
@@ -8177,7 +8156,7 @@ function ChemMasterPanel(p) {
     }
   }, "＋ 薬剤を登録"), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "登録した薬剤は、調合タブの「📋 登録薬剤から追加」や各薬剤欄の📋ボタンから、名前・種類・剤型・希釈倍率ごと呼び出せます(呼び出したあと倍率だけ変えることもできます)。同じ名前で登録すると内容が上書きされます。")), /*#__PURE__*/React.createElement("section", {
+  }, "登録した薬剤は、調合電卓の「＋ 薬剤を追加」や各薬剤欄の📋から呼び出せます。同じ名前で登録すると上書きされます。")), /*#__PURE__*/React.createElement("section", {
     style: S.card
   }, /*#__PURE__*/React.createElement("div", {
     style: S.cardLabel
@@ -8273,33 +8252,7 @@ function ChemMasterPanel(p) {
       },
       style: S.smallDanger
     }, "削除")));
-  })), /*#__PURE__*/React.createElement("section", {
-    style: S.card
-  }, /*#__PURE__*/React.createElement("div", {
-    style: S.cardLabel
-  }, "調合プリセット(薬剤の組み合わせ)"), p.presets.length === 0 && /*#__PURE__*/React.createElement("p", {
-    style: S.empty
-  }, "まだプリセットがありません。", /*#__PURE__*/React.createElement("br", null), "調合計算の「⭐プリセット保存」で保存できます。"), p.presets.map(pr => /*#__PURE__*/React.createElement("div", {
-    key: pr.id,
-    style: S.listItem
-  }, /*#__PURE__*/React.createElement("div", {
-    style: {
-      flex: 1,
-      minWidth: 0
-    }
-  }, /*#__PURE__*/React.createElement("div", {
-    style: S.listTitle
-  }, pr.name), /*#__PURE__*/React.createElement("div", {
-    style: S.listSub
-  }, pr.chems.map(c => (c.name || "(無名)") + " " + c.ratio + "倍").join(" ／ "))), /*#__PURE__*/React.createElement("button", {
-    onClick: () => p.loadPreset(pr),
-    style: S.smallPrimary
-  }, "読込"), /*#__PURE__*/React.createElement("button", {
-    onClick: () => {
-      if (confirm("「" + pr.name + "」を削除しますか？")) p.deletePreset(pr.id);
-    },
-    style: S.smallDanger
-  }, "削除")))));
+  })));
 }
 
 
@@ -10706,7 +10659,7 @@ function SettingsTab(p) {
     className: "num"
   })), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "この日以降の散布実績だけを農薬の使用回数として数えます。作期が変わったらこの日付を更新すると、カウントが0からやり直しになります(過去の記録は消えません)。使用回数の上限は薬剤ごとに「🧮薬剤登録・希釈計算」タブの「薬剤・プリセット」で登録できます。登録していない薬剤は既定の", CHEM_LIMIT_DEFAULT, "回で警告します。")))), React.createElement("section", {
+  }, "この日以降の散布実績だけを農薬の使用回数として数えます。作期が変わったらこの日付を更新すると、カウントが0からやり直しになります(過去の記録は消えません)。使用回数の上限は薬剤ごとに「🧮薬剤登録・希釈計算」タブの「登録薬剤」で登録できます。登録していない薬剤は既定の", CHEM_LIMIT_DEFAULT, "回で警告します。")))), React.createElement("section", {
     style: S.card
   }, collapsibleHead("農薬データ", openSec.chemdb, () => toggleSec("chemdb")), openSec.chemdb && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     style: S.smallLabel
@@ -10921,16 +10874,16 @@ function SettingsTab(p) {
     style: S.card
   }, collapsibleHead("使い方ガイド", openSec.guide, () => toggleSec("guide")), openSec.guide && [{
     title: "🧮 薬剤登録・希釈計算タブ(起動画面。以下「調合タブ」)",
-    desc: "アプリを開いたときの最初の画面です。希釈倍率と総量(または面積×10a散布量)から各薬剤の必要量・水量を自動計算します。薬剤欄の📋ボタン、または「📋 登録薬剤から追加」で、「薬剤・プリセット」に登録した薬剤を名前・種類・剤型・希釈倍率ごと呼び出せます(呼び出した後で倍率だけ変えることもできます)。このタブはタンク1杯分を計算するための電卓です。その日に使う薬剤は作業タブの「この日に使用した薬剤」に入力します(圃場ごとに当てる操作はありません)。農薬の使用回数が上限に近づくと、画面上部のタイトル直下に警告帯が常時表示されます。上限は薬剤ごとに調合タブの「薬剤・プリセット」で登録でき、未登録の薬剤は既定3回です。設定タブの「農薬の使用回数」で作期の開始日を設定すると、その日以降の実績だけを数えます(作期が変わったら日付を更新するとカウントがやり直しになります)。"
+    desc: "アプリを開いたときの最初の画面です。希釈倍率と総量(または面積×10a散布量)から各薬剤の必要量・水量を自動計算します。薬剤欄の📋ボタン、または「📋 登録薬剤から追加」で、「登録薬剤」に登録した薬剤を名前・種類・剤型・希釈倍率ごと呼び出せます(呼び出した後で倍率だけ変えることもできます)。このタブはタンク1杯分を計算するための電卓です。記録に残る薬剤は作業タブの「②薬剤」で決めます。そこで入れた薬剤は、薬剤欄の上の「🚁 本日の薬剤を使う」で1回で読み込めます。農薬の使用回数が上限に近づくと、画面上部のタイトル直下に警告帯が常時表示されます。上限は薬剤ごとに調合タブの「登録薬剤」で登録でき、未登録の薬剤は既定3回です。設定タブの「農薬の使用回数」で作期の開始日を設定すると、その日以降の実績だけを数えます(作期が変わったら日付を更新するとカウントがやり直しになります)。"
   }, {
     title: "🚁 作業予定・進捗確認タブ(以下「作業タブ」)",
-    desc: "その日に回る圃場を登録し、地図を見ながら実績を入力して送信します。圃場の追加は「本日の作業圃場登録」にまとまっています。登録済みの圃場が出るので、タップした順に1つずつ追加できます(圃場が多いときは検索欄で絞り込めます)。上の地区のボタンで絞り込むと「＋ 「〇〇地区」の◯圃場をまとめて追加」が出て、その地区を一括で投入できます。予定薬液量は圃場マスタには保存されず、その日「本日の散布投下量(L/10a)」を入力して「面積から一括計算」を押したときだけ計算されます(投下量が未入力の圃場があると注意バナーが出ます)。計算式は圃場ごとに「面積÷10×投下量」で、調合タブの「面積から計算」とまったく同じ式・同じ端数処理(0.01L単位)です。「この日に使用した薬剤」に、その日使う薬剤名と希釈倍率を入力します。希釈倍率は散布水量(L/10a)によって変わるため、その日の値をここで入力する形にしています。薬剤名は登録済みマスタから「📋 登録薬剤から追加」で選べ、よく使う組み合わせは「⭐プリセット」「↩前回と同じ薬液」から読み込めます。現場の操作は進捗地図で行います。圃場をタップすると吹き出しが開き、そこから「🚗 この圃場へナビ」「✓ 散布済にする」「🚁 実績入力」「本日の作業から外す」ができます。まだ撒いていない圃場には「予定散布量 ◯L」が出るので、積んで行く量が地図だけで分かります(v9.26)。実績を入れた圃場は「実散布量 ◯L(予定 ◯L)」に変わります。実績入力では散布量だけを入れます。散布面積は圃場に登録された面積が自動で記録されるので、面積を直したいときは圃場一覧の「編集」から直してください。進捗地図の「🏷 札あり／🏷 札なし」で、圃場名と面積の札を消せます(全画面でも地図の右わきの🏷で切り替えられます)。札は45秒ごとの描き直しのたびに作り直され、圃場が多いとそこで画面が止まります。動きが重いと感じたら消してください。進捗地図は直近3日を見ます。今日の作業に入っていない圃場でも、直近3日のうちに散布し終えていれば「前日までに済」(青)で出るので、済んだ場所へまた向かわずに済みます。まだ済んでいない圃場は「↩ 直近3日のやり残し ◯圃場を引き継ぐ」でその日のリストに入れられます(圃場だけが入り、薬剤と投下量はその日の値を入れ直してください)。前の日の記録はそのまま残ります。現在地は常に青い丸で出ます(まわりの薄い円は測位の精度です)。出ていないときは「📍 位置情報を使う」を押してください。地図が現在地を追いかけて動くことはなく、「📍 現在地」を押したときだけ寄ります。位置情報は地図に出すためだけに使い、スプレッドシートにも他の端末にも送信しません。進捗地図を閉じると測位も止まります。「☁ 進捗を送信」で送信します。防除記録(台帳)に載るのは実績を入れた圃場だけで、予定と調合は共有されますが台帳には書きません(v9.28)。下部の「記録」欄は一覧表示をせず、アグリノート転記・CSV出力・印刷に使います。※ v9.30 で作業リストの一覧表示をやめました。並べ替え・タンク補給の区切り・順送りナビ・まとめ散布も一緒に外しています。圃場の登録と実績の入力は、上の「本日の作業圃場登録」と進捗地図で行ってください。"
+    desc: "その日に回る圃場を登録し、地図を見ながら実績を入力して送信します。圃場の追加は「本日の作業圃場登録」にまとまっています。登録済みの圃場が出るので、タップした順に1つずつ追加できます(圃場が多いときは検索欄で絞り込めます)。上の地区のボタンで絞り込むと「＋ 「〇〇地区」の◯圃場をまとめて追加」が出て、その地区を一括で投入できます。予定薬液量は圃場マスタには保存されず、その日「本日の散布投下量(L/10a)」を入力して「面積から一括計算」を押したときだけ計算されます(投下量が未入力の圃場があると注意バナーが出ます)。計算式は圃場ごとに「面積÷10×投下量」で、調合タブの「面積から計算」とまったく同じ式・同じ端数処理(0.01L単位)です。「この日に使用した薬剤」に、その日使う薬剤名と希釈倍率を入力します。希釈倍率は散布水量(L/10a)によって変わるため、その日の値をここで入力する形にしています。薬剤名は登録済みマスタから「📋 登録薬剤から追加」で選べ、前回と同じ組み合わせは「↩ 前回と同じ」で読み込めます。現場の操作は進捗地図で行います。圃場をタップすると吹き出しが開き、そこから「🚗 この圃場へナビ」「✓ 散布済にする」「🚁 実績入力」「本日の作業から外す」ができます。まだ撒いていない圃場には「予定散布量 ◯L」が出るので、積んで行く量が地図だけで分かります(v9.26)。実績を入れた圃場は「実散布量 ◯L(予定 ◯L)」に変わります。実績入力では散布量だけを入れます。散布面積は圃場に登録された面積が自動で記録されるので、面積を直したいときは圃場一覧の「編集」から直してください。進捗地図の「🏷 札あり／🏷 札なし」で、圃場名と面積の札を消せます(全画面でも地図の右わきの🏷で切り替えられます)。札は45秒ごとの描き直しのたびに作り直され、圃場が多いとそこで画面が止まります。動きが重いと感じたら消してください。進捗地図は直近3日を見ます。今日の作業に入っていない圃場でも、直近3日のうちに散布し終えていれば「前日までに済」(青)で出るので、済んだ場所へまた向かわずに済みます。まだ済んでいない圃場は「↩ 直近3日のやり残し ◯圃場を引き継ぐ」でその日のリストに入れられます(圃場だけが入り、薬剤と投下量はその日の値を入れ直してください)。前の日の記録はそのまま残ります。現在地は常に青い丸で出ます(まわりの薄い円は測位の精度です)。出ていないときは「📍 位置情報を使う」を押してください。地図が現在地を追いかけて動くことはなく、「📍 現在地」を押したときだけ寄ります。位置情報は地図に出すためだけに使い、スプレッドシートにも他の端末にも送信しません。進捗地図を閉じると測位も止まります。「☁ 進捗を送信」で送信します。防除記録(台帳)に載るのは実績を入れた圃場だけで、予定と調合は共有されますが台帳には書きません(v9.28)。下部の「記録」欄は一覧表示をせず、アグリノート転記・CSV出力・印刷に使います。※ v9.30 で作業リストの一覧表示をやめました。並べ替え・タンク補給の区切り・順送りナビ・まとめ散布も一緒に外しています。圃場の登録と実績の入力は、上の「本日の作業圃場登録」と進捗地図で行ってください。"
   }, {
     title: "🗺 圃場登録・圃場一覧タブ(以下「地図タブ」)",
     desc: "衛星写真上で圃場を囲んで登録できます。地図エンジンは設定タブで「無料地図(Leaflet)」と「Google マップ」を切り替えられます(既定は無料地図)。どちらで登録した圃場も共通のデータとして扱われ、エンジンを切り替えても圃場は消えません。「✏ 圃場を囲む」を押してから地図をタップすると頂点が打たれ、打った点はドラッグで位置調整できます。作図パネルの「頂点を追加」をOFFにすると、地図をタップしても頂点が増えません。形を整えている最中に地図を触って離れた場所に点ができるのを防げます(登録済みの圃場をタップして編集を始めたときは最初からOFFです)。頂点を消すときは「🗑 頂点を消す」をONにしてから頂点をタップします。ONの間は全部の頂点が✕になり、タップしたものがその場で消えます(ONの間は「頂点を追加」は自動でOFFになります)。頂点と頂点の間に出る小さな丸をドラッグすると、その辺の途中に頂点を足せるので、四角形以外の形も囲めます(触れただけでは増えません。形を確かめたいときに誤って頂点が増えないようにしてあります)。「↩ 1つ戻す」は追加・移動・削除・挿入を1手ずつ戻せます。3点以上打つと面積が自動計算されます。圃場名を入力して「この圃場を登録」で保存すると圃場マスタにも自動登録されます。無料地図では国土地理院の衛星写真と国土地理院の標準地図(道路・地名)を、Googleマップでは衛星写真と道路・地名を同時表示(hybrid)と地図表示を切り替えられます。「📍 現在地」でGPS位置を地図に表示できます。「🔍 住所・地名を入力して地図を移動」に住所や地名を入れると、その場所へ地図がジャンプします(国土地理院の住所検索を使うためAPIキー不要で、無料地図・Googleマップの両方で使えます)。PC・タブレットでは地図がフルワイドで大きく表示されます。「🚗 ナビ」でGoogleマップアプリのナビが起動します。登録済みの圃場は赤い輪郭で表示されます。衛星写真は緑や茶が大半なので、赤が最も輪郭を追いやすいためです。中の作物の様子が見えるよう、塗りは薄く輪郭は濃くしてあります。拡大すると圃場名・作物名・面積の札が出ます。地図は画面の縦幅いっぱいに自動で広がるので、スクロールせずに全体を見られます。「⛶」を押すと見出しやタブバーも隠して完全な全画面になります。全画面で作図していないときは下の帯に「✏ 圃場を囲む」と「✕ 全画面」が出るので、全画面のまま次の圃場を囲めます(登録した圃場をタップすれば、全画面のまま形を直せます)。作図中は右上の「✕ 全画面をやめる」で戻ります。圃場の一覧は上の「📋 一覧」に切り替えると出ます。一覧は地区ごとに折りたためて検索もでき、見出しの「👁 表示中」を押すとその地区を地図から一時的に消せます(端末には保存されないので、アプリを開き直すと元に戻ります)。各行の👁でも1圃場ずつ切り替えられます。Googleマップを使うには設定タブでAPIキーの登録が必要です。"
   }, {
     title: "📋 圃場マスタ・薬剤マスタの置き場所",
-    desc: "v8.61 でデータベースタブは無くなり、中身は2か所に移りました。圃場マスタは地図タブの「圃場一覧」、薬剤マスタは調合タブの「薬剤・プリセット」です。圃場の新規登録は地図で囲んで行います(地図タブの「✏ 圃場を囲む」)。編集・削除は圃場一覧から行い、作業リストの✎からもその場で直せます。圃場マスタには圃場名・作物名・面積・地区を登録します(予定薬液量はここには持たず、作業タブでその日の投下量から計算します)。「地区」は圃場をまとめるための任意の名前で、一覧の見出し・地図タブの折りたたみ・作業タブの一括追加のすべてに使われます。空欄のままなら「未分類」にまとまります。一覧の「編集」を押すとその場にポップアップが開くので、画面上部まで戻る必要はありません。ここで圃場名や面積を変更すると、作業タブに入っている同じ圃場の表示も同時に更新されます。登録した圃場は作業タブの「圃場を追加」から追加します。回る順番は、追加したあと作業リストで⣿マークをドラッグして並べ替えます(累計薬液量とタンク補給の位置もその並びで計算し直されます)。薬剤マスタは、薬剤名・種類・剤型を登録しておく単純な名前帳です(希釈倍率は散布水量で変わるため持ちません)。登録しておくと、作業タブの「📋 登録薬剤から追加」で名前・種類・剤型をまとめて呼び出せます。「総使用回数の上限」も登録でき、農薬使用回数の警告に使われます(未登録なら既定3回)。作業タブで使った薬剤も自動でここに貯まります。なお、複数の薬剤をまとめた「組み合わせ」は調合タブの「⭐プリセットに保存」で別に登録でき、作業タブの「✎ 薬剤を編集・圃場に適用」で一発適用できます。"
+    desc: "v8.61 でデータベースタブは無くなり、中身は2か所に移りました。圃場マスタは地図タブの「圃場一覧」、薬剤マスタは調合タブの「登録薬剤」です。圃場の新規登録は地図で囲んで行います(地図タブの「✏ 圃場を囲む」)。編集・削除は圃場一覧から行い、作業リストの✎からもその場で直せます。圃場マスタには圃場名・作物名・面積・地区を登録します(予定薬液量はここには持たず、作業タブでその日の投下量から計算します)。「地区」は圃場をまとめるための任意の名前で、一覧の見出し・地図タブの折りたたみ・作業タブの一括追加のすべてに使われます。空欄のままなら「未分類」にまとまります。一覧の「編集」を押すとその場にポップアップが開くので、画面上部まで戻る必要はありません。ここで圃場名や面積を変更すると、作業タブに入っている同じ圃場の表示も同時に更新されます。登録した圃場は作業タブの「圃場を追加」から追加します。回る順番は、追加したあと作業リストで⣿マークをドラッグして並べ替えます(累計薬液量とタンク補給の位置もその並びで計算し直されます)。薬剤マスタは、薬剤名・種類・剤型を登録しておく単純な名前帳です(希釈倍率は散布水量で変わるため持ちません)。登録しておくと、作業タブの「📋 登録薬剤から追加」で名前・種類・剤型をまとめて呼び出せます。「総使用回数の上限」も登録でき、農薬使用回数の警告に使われます(未登録なら既定3回)。作業タブで使った薬剤も自動でここに貯まります。"
   }, {
     title: "⚙ 設定タブ",
     desc: "面積(a/ha/反/町)と薬量(L/mL/kg/g)の表示単位を切り替えられます。データは常にa・Lで保存され、表示だけ変換されます。作物マスタの管理もここで行います。「散布タンク」では散布車の水タンクの容量を設定でき、作業タブの補給の目印に使われます。送信先URL(GASのウェブアプリURL)は一度設定すれば保存されます。GASを再デプロイするときは「デプロイを管理→編集→新しいバージョン」を使うとURLが変わりません。チームコードを使って複数端末間でデータを共有できます。このガイドとバージョン履歴もここで確認できます。"
@@ -13893,13 +13846,16 @@ const S = {
   },
   areaGrid: {
     display: "grid",
-    gridTemplateColumns: "1fr 1fr",
+    // 1fr だけだと中の選択欄の長い文字に引っ張られて列が広がり、
+    // 390px 幅で「剤型」がカードの外へはみ出していた(v9.59)
+    gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
     gap: 12
   },
   areaField: {
     display: "flex",
     flexDirection: "column",
-    gap: 5
+    gap: 5,
+    minWidth: 0
   },
   smallLabel: {
     fontSize: 14,
@@ -14783,6 +14739,28 @@ const S = {
     fontSize: 15,
     fontWeight: 600,
     color: "#2b5a7a"
+  },
+  // 調合電卓の「本日の薬剤を使う」(v9.59)
+  dayChemUse: {
+    width: "100%",
+    textAlign: "left",
+    padding: "11px 14px",
+    marginBottom: 12,
+    borderRadius: 10,
+    border: "1.5px solid #2E7D4F",
+    background: "#EEF6EF",
+    color: "#1F5A37",
+    cursor: "pointer"
+  },
+  dayChemSame: {
+    padding: "8px 12px",
+    marginBottom: 12,
+    borderRadius: 10,
+    background: "#F4F8F2",
+    border: "1px solid #D8E3D3",
+    color: "#2E7D4F",
+    fontSize: 13,
+    fontWeight: 700
   },
   recallBtn: {
     padding: "9px 14px",
