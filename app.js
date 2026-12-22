@@ -15,7 +15,7 @@ const {
 
 // 表示用のアプリ版数。更新を配布するときは sw.js の CACHE_VERSION も同じ番号に上げる
 // (キャッシュが切り替わらないと、画面の版数だけ新しくなって中身が古いままになる)
-const APP_VERSION = "v9.51";
+const APP_VERSION = "v9.52";
 // GASのウェブアプリURLの形。ここから外れた先へ送ると、防除記録(圃場名・作物・
 // 薬剤・記録者名・圃場の緯度経度)が第三者のサーバーへ渡ってしまう。
 // ただし一致しないURLの保存を止めることはしない。Googleが将来URLの形を変えたとき、
@@ -973,6 +973,8 @@ const sbAdoptRow = (row, local) => {
 };
 // 端末ごとの状態。チームを変えたら捨てる(rev はチームの中でしか意味がない)
 const SB_STATE_KEY = "tankmix:sbstate";
+// 並行運用で「必ず上書きする」ときの baseRev。サーバーの rev はこれを超えない
+const SB_FORCE_REV = "999999999999999999";
 const SB_SESSION_KEY = "tankmix:sbsession";
 const sbEmptyState = team => ({
   team,
@@ -1344,12 +1346,10 @@ const makeSbBackend = opt => {
   // 別のチームの散布済の作業を読む(v9.51・防除記録タブのチーム切り替え)。
   // 受信(pull)と違い、端末の同期の状態(cursor・rev)には一切触れない。読むだけ。
   // 1回に返る行数には上限があるので、1000件ずつ続けて取る
-  const teamWorks = async body => {
-    const team = String(body.team || "").trim();
-    if (!team) throw new SbError("チームコードを入れてください");
+  const readAll = async (team, body, base) => {
     const out = [];
     for (let page = 0; page < 50; page++) {
-      const q = "/rest/v1/tm_works?select=data&deleted=is.false&status=eq.done&team=eq." + encodeURIComponent(team) + "&order=work_date.desc,id.asc&limit=1000&offset=" + page * 1000;
+      const q = base + "&limit=1000&offset=" + page * 1000;
       const list = await asMember(team, body, async () => {
         const s = await session(false);
         if (!s) return null;
@@ -1361,12 +1361,63 @@ const makeSbBackend = opt => {
         return r.body;
       });
       if (!list) return null;
-      list.forEach(x => out.push(x.data || {}));
+      list.forEach(x => out.push(x));
       if (list.length < 1000) break;
+    }
+    return out;
+  };
+  const teamWorks = async body => {
+    const team = String(body.team || "").trim();
+    if (!team) throw new SbError("チームコードを入れてください");
+    const list = await readAll(team, body, "/rest/v1/tm_works?select=data&deleted=is.false&status=eq.done&team=eq." + encodeURIComponent(team) + "&order=work_date.desc,id.asc");
+    if (!list) return null;
+    return {
+      ok: true,
+      works: list.map(x => x.data || {})
+    };
+  };
+  // ── 並行運用(v9.52・移行の段階4) ──
+  // チームの3種類を、削除の印も含めて全部読む(GAS との突き合わせ用)。読むだけ
+  const dump = async body => {
+    const team = String(body.team || "").trim();
+    if (!team) throw new SbError("チームコードを設定してください");
+    const rows = {};
+    for (const kind of ["fields", "works", "chems"]) {
+      const list = await readAll(team, body, "/rest/v1/tm_" + kind + "?select=id,deleted,data&team=eq." + encodeURIComponent(team) + "&order=id.asc");
+      if (!list) return null;
+      rows[kind] = list;
     }
     return {
       ok: true,
-      works: out
+      rows
+    };
+  };
+  // スプレッドシートの中身で上書きする送信。並行運用中はスプレッドシートが正本なので、
+  // 他の端末と重なったかどうか(baseRev)は見ずに必ず書く。
+  // 端末の同期の状態(sbstate)には触れない
+  const forcePush = async body => {
+    const team = String(body.team || "").trim();
+    const kind = body.kind;
+    if (!team) throw new SbError("チームコードを設定してください");
+    if (["fields", "works", "chems"].indexOf(kind) < 0) throw new SbError("bad kind");
+    const items = (Array.isArray(body.items) ? body.items : []).map(it => ({
+      ...it,
+      baseRev: SB_FORCE_REV
+    }));
+    if (!items.length) return {
+      ok: true,
+      applied: []
+    };
+    const res = await asMember(team, body, () => rpc("tm_push", {
+      p_kind: kind,
+      p_team: team,
+      p_items: items
+    }));
+    if (!res) return null;
+    return {
+      ok: true,
+      applied: (res.applied || []).map(a => String(a.id)),
+      conflicts: (res.conflicts || []).length
     };
   };
   // 農薬データは Storage の非公開バケットに置く。チームに参加している端末だけが読める
@@ -1402,6 +1453,8 @@ const makeSbBackend = opt => {
       if (type === "progress") return await progress(body);
       if (type === "chemdbLoad") return await chemdb(body);
       if (type === "teamWorks") return await teamWorks(body);
+      if (type === "dump") return await dump(body);
+      if (type === "forcePush") return await forcePush(body);
       if (type === "ping") {
         const team = String(body.team || "").trim();
         const ok = team ? await join(team, body.by, body.deviceId) : await session(false);
@@ -1451,6 +1504,182 @@ const gasPullToSbItems = j => {
     chems: (j && j.chems || []).filter(hasId).map(c => strip(c, ["serverAt"]))
   };
 };
+// ── 並行運用(v9.52・移行の段階4) ──
+// 並行運用中はスプレッドシート(GAS)が正本。Supabase はその写し。
+// 1行の「中身の指紋」。消した行は中身を問わず "D"(Supabase は消した行の中身を残すため)。
+// GAS から来た1件と、Supabase に入っている1行とで同じ指紋になるようにしてある
+// (Supabase の data は、送った1件から baseRev・touch・deleted を除いたもの)
+const sbMirrorKey = it => {
+  if (it.deleted) return "D";
+  const c = {
+    ...it
+  };
+  delete c.deleted;
+  return sbHash(c);
+};
+const sbRowKey = row => row.deleted ? "D" : sbHash(row.data || {});
+const SB_MIRROR_KINDS = ["fields", "chems", "works"];
+const SB_MIRROR_LABEL = {
+  fields: "圃場",
+  works: "作業",
+  chems: "薬剤"
+};
+// スプレッドシート(gas: gasPullToSbItems の結果)と Supabase(sb: dump の rows)を突き合わせる。
+//   missing … スプレッドシートにあって Supabase に無い(または消えている)
+//   differ  … 両方にあるが中身が違う
+//   gone    … スプレッドシートでは消したのに Supabase に残っている
+//   extra   … Supabase にだけある(Supabase を選んだ端末が書いたもの)。直さずに知らせるだけ
+//   todo    … Supabase をスプレッドシートに合わせるために送る行
+function mirrorDiff(gas, sb) {
+  const out = {};
+  SB_MIRROR_KINDS.forEach(kind => {
+    const rows = new Map(((sb || {})[kind] || []).map(r => [String(r.id), r]));
+    const r = {
+      gas: 0,
+      sb: 0,
+      missing: [],
+      differ: [],
+      gone: [],
+      extra: [],
+      todo: []
+    };
+    rows.forEach(row => {
+      if (!row.deleted) r.sb++;
+    });
+    const seen = new Set();
+    ((gas || {})[kind] || []).forEach(it => {
+      const id = String(it.id);
+      seen.add(id);
+      const row = rows.get(id);
+      if (!it.deleted) r.gas++;
+      if (it.deleted) {
+        if (row && !row.deleted) {
+          r.gone.push(id);
+          r.todo.push(it);
+        }
+        return;
+      }
+      if (!row || row.deleted) {
+        r.missing.push(id);
+        r.todo.push(it);
+      } else if (sbRowKey(row) !== sbMirrorKey(it)) {
+        r.differ.push(id);
+        r.todo.push(it);
+      }
+    });
+    rows.forEach((row, id) => {
+      if (!row.deleted && !seen.has(id)) r.extra.push(id);
+    });
+    out[kind] = r;
+  });
+  return out;
+}
+const SB_MIRROR_KEY = "tankmix:sbmirror";
+// スプレッドシートの変更を Supabase に写す。
+//   opt.gasPull(since) … GAS の pull の応答を返す(通信できなければ null)
+//   opt.sb             … makeSbBackend の戻り値
+//   opt.full           … 最初から全部見直す。Supabase の中身を読んで、違う行だけ送る
+// 送った行の指紋を端末に覚えておき、次からは変わった行だけを送る。
+// 途中で止まったら受信の印(at)を進めないので、次回はその続きから写し直す
+async function runMirror(opt) {
+  const store = opt.store,
+    team = String(opt.team || "").trim();
+  const who = {
+    team,
+    by: opt.by || "",
+    deviceId: opt.deviceId || ""
+  };
+  let st = null;
+  try {
+    st = JSON.parse(store.getItem(SB_MIRROR_KEY) || "null");
+  } catch (e) {/* 読めなければ最初から */}
+  if (!st || st.team !== team || !st.keys) st = {
+    team,
+    at: "",
+    keys: {
+      fields: {},
+      works: {},
+      chems: {}
+    }
+  };
+  const saveSt = () => {
+    try {
+      store.setItem(SB_MIRROR_KEY, JSON.stringify(st));
+    } catch (e) {/* 容量不足。次回は全部見直すだけ */}
+  };
+  const full = !!opt.full || !st.at;
+  if (full) {
+    // Supabase に今ある中身を指紋にして覚え直す。違う行だけを送るため
+    const d = await opt.sb.call({
+      ...who,
+      type: "dump"
+    });
+    if (!d || !d.ok) return {
+      ok: false,
+      error: d && d.error || "Supabaseを読めませんでした"
+    };
+    SB_MIRROR_KINDS.forEach(kind => {
+      const m = {};
+      (d.rows[kind] || []).forEach(row => {
+        m[String(row.id)] = sbRowKey(row);
+      });
+      st.keys[kind] = m;
+    });
+  }
+  const j = await opt.gasPull(full ? "" : st.at);
+  if (!j || !j.ok) return {
+    ok: false,
+    error: j && j.error === "auth" ? "共有パスワードが違います" : j && j.error || "スプレッドシートを読めませんでした"
+  };
+  const items = gasPullToSbItems(j);
+  const sent = {
+      fields: 0,
+      works: 0,
+      chems: 0
+    },
+    chunk = opt.chunk || 200;
+  for (const kind of SB_MIRROR_KINDS) {
+    const keys = st.keys[kind];
+    // 消した行で Supabase に無いものは、送らなくてよい
+    const todo = items[kind].filter(it => {
+      const k = sbMirrorKey(it);
+      const cur = keys[String(it.id)];
+      return cur !== k && !(k === "D" && cur === undefined && full);
+    });
+    for (let i = 0; i < todo.length; i += chunk) {
+      const part = todo.slice(i, i + chunk);
+      const r = await opt.sb.call({
+        ...who,
+        type: "forcePush",
+        kind,
+        items: part
+      });
+      if (!r || !r.ok) {
+        saveSt();
+        return {
+          ok: false,
+          sent,
+          error: SB_MIRROR_LABEL[kind] + "を写せませんでした" + (r && r.error ? "(" + r.error + ")" : "(電波を確認してください)")
+        };
+      }
+      const done = new Set(r.applied);
+      part.forEach(it => {
+        const id = String(it.id);
+        if (done.has(id)) {
+          keys[id] = sbMirrorKey(it);
+          sent[kind]++;
+        }
+      });
+    }
+  }
+  st.at = String(j.serverTime || "");
+  saveSt();
+  return {
+    ok: true,
+    full,
+    sent
+  };
+}
 // 2件目以降にだけ端末IDを混ぜる理由。
 //
 // nth は「この端末が持っている作業」だけを見て空き番号を探す(makeWork)。
@@ -3270,6 +3499,120 @@ function App() {
   // GAS から全件を受け取り、そのまま Supabase へ送る。Supabase に既にある行は
   // 上書きしない(他の端末が Supabase で直した内容のほうが新しいため。衝突として数えるだけ)。
   // 何度押しても同じ結果になる。2回目以降は、前回取り込んだ行は送らない
+  // ── 並行運用(v9.52・移行の段階4) ──
+  // 送り先は GAS のまま、スプレッドシートの変更を Supabase にも写す。
+  // 受信(pullSharedSync)が成功するたびに、最大で3分に1回、裏で写す。
+  // スプレッドシートが正本なので、Supabase 側は上書きする(runMirror)
+  const [mirrorOn, setMirrorOnState] = useState(() => localStorage.getItem("tankmix:mirror") === "on");
+  const [mirrorLog, setMirrorLog] = useState(() => load("tankmix:mirrorlog", null));
+  const [mirrorReport, setMirrorReport] = useState(null);
+  const mirrorBusyRef = useRef(false);
+  const mirrorAtRef = useRef(0);
+  const setMirrorOn = v => {
+    setMirrorOnState(!!v);
+    localStorage.setItem("tankmix:mirror", v ? "on" : "off");
+    if (v) {
+      mirrorAtRef.current = 0;
+      runMirrorNow({
+        quiet: false
+      });
+    }
+  };
+  const mirrorReady = () => localStorage.getItem("tankmix:backend") !== "supabase" && localStorage.getItem("tankmix:mirror") === "on" && !!(localStorage.getItem("tankmix:gasurl") || "").trim() && !!teamCode.trim() && shareOn;
+  const runMirrorNow = async opt => {
+    const quiet = opt && opt.quiet;
+    if (!mirrorReady() || mirrorBusyRef.current) return null;
+    mirrorBusyRef.current = true;
+    mirrorAtRef.current = Date.now();
+    try {
+      if (!quiet) flash(opt && opt.full ? "Supabaseをスプレッドシートに合わせています…" : "Supabaseへ写しています…");
+      const r = await runMirror({
+        sb: getSb(),
+        store: localStorage,
+        team: teamCode.trim(),
+        by: recorder,
+        deviceId,
+        full: !!(opt && opt.full),
+        gasPull: since => post({
+          type: "pull",
+          team: teamCode.trim(),
+          since
+        }, 1)
+      });
+      const n = r.sent ? r.sent.fields + r.sent.works + r.sent.chems : 0;
+      const log = {
+        at: new Date().toISOString(),
+        ok: r.ok,
+        n,
+        error: r.error || ""
+      };
+      setMirrorLog(log);
+      save("tankmix:mirrorlog", log);
+      if (!quiet) flash(r.ok ? "✅ Supabaseへ写しました(" + n + "件)" : "Supabaseへ写せませんでした:" + r.error);
+      return r;
+    } finally {
+      mirrorBusyRef.current = false;
+    }
+  };
+  const autoMirror = () => {
+    if (Date.now() - mirrorAtRef.current < 180000) return;
+    runMirrorNow({
+      quiet: true
+    });
+  };
+  // GAS と Supabase の中身を比べる。読むだけで書かない
+  const compareMirror = async () => {
+    const team = teamCode.trim();
+    if (!team) {
+      flash("チームコードを設定してください");
+      return;
+    }
+    if (!(localStorage.getItem("tankmix:gasurl") || "").trim()) {
+      flash("送信先URLが未設定です");
+      return;
+    }
+    flash("スプレッドシートとSupabaseを読んでいます…");
+    const d = await getSb().call({
+      type: "dump",
+      team,
+      by: recorder,
+      deviceId
+    });
+    if (!d || !d.ok) {
+      flash("Supabaseを読めませんでした" + (d && d.error ? "(" + d.error + ")" : ""));
+      return;
+    }
+    const j = await post({
+      type: "pull",
+      team,
+      since: ""
+    }, 1);
+    if (!j || !j.ok) {
+      flash("スプレッドシートを読めませんでした" + (j && j.error ? "(" + j.error + ")" : ""));
+      return;
+    }
+    const diff = mirrorDiff(gasPullToSbItems(j), d.rows);
+    const sum = {};
+    let bad = 0;
+    SB_MIRROR_KINDS.forEach(k => {
+      const r = diff[k];
+      sum[k] = {
+        gas: r.gas,
+        sb: r.sb,
+        missing: r.missing.length,
+        differ: r.differ.length,
+        gone: r.gone.length,
+        extra: r.extra.length
+      };
+      bad += r.todo.length;
+    });
+    setMirrorReport({
+      at: new Date().toTimeString().slice(0, 5),
+      sum,
+      bad
+    });
+    flash(bad ? "食い違いが " + bad + " 件あります" : "✅ スプレッドシートとSupabaseは一致しています");
+  };
   const importFromGas = async () => {
     const url = (localStorage.getItem("tankmix:gasurl") || "").trim();
     const team = teamCode.trim();
@@ -3893,6 +4236,8 @@ function App() {
       if (!quiet && !(j && j.error === "auth")) flash("受信に失敗しました" + (j && j.error ? "(" + j.error + ")" : ""));
       return false;
     }
+    // 並行運用中は、受信できたついでに Supabase へも写す(裏で。待たない)
+    autoMirror();
     const cur = load("tankmix:fields", []);
     const byId = new Map(cur.map(f => [String(f.id), f]));
     let added = 0,
@@ -4608,6 +4953,12 @@ function App() {
     backend,
     setBackend,
     importFromGas,
+    mirrorOn,
+    setMirrorOn,
+    mirrorLog,
+    mirrorReport,
+    runMirrorNow,
+    compareMirror,
     recorder,
     setRecorder,
     teamCode,
@@ -10818,7 +11169,128 @@ function SettingsTab(p) {
       width: "100%",
       marginTop: 12
     }
-  }, "接続テスト"), p.backend === "supabase" && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
+  }, "接続テスト"), p.backend !== "supabase" && /*#__PURE__*/React.createElement("div", {
+    style: S.mirrorBox
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 10
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1,
+      fontWeight: 700,
+      fontSize: 14,
+      color: "#1C2B21"
+    }
+  }, "Supabaseにも写す(並行運用)"), /*#__PURE__*/React.createElement("button", {
+    onClick: () => p.setMirrorOn(!p.mirrorOn),
+    "aria-pressed": p.mirrorOn,
+    style: {
+      ...S.smallSecondary,
+      minWidth: 72,
+      ...(p.mirrorOn ? {
+        background: "#2F6B45",
+        color: "#fff",
+        borderColor: "transparent"
+      } : {})
+    }
+  }, p.mirrorOn ? "オン" : "オフ")), /*#__PURE__*/React.createElement("p", {
+    style: {
+      ...S.note,
+      marginTop: 6
+    }
+  }, "送り先はGASのまま、スプレッドシートの変更をSupabaseにも写します。受信のたびに(3分に1回まで)裏で写します。スプレッドシートが正本なので、Supabase側は上書きされます。移行の試運転のあいだだけオンにします。"), p.mirrorOn && /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 13,
+      color: p.mirrorLog && !p.mirrorLog.ok ? "#9A3B26" : "#5b6b60",
+      marginTop: 4
+    }
+  }, p.mirrorLog ? "最後に写した: " + (() => { const d = new Date(p.mirrorLog.at); return isNaN(d) ? "" : (d.getMonth() + 1) + "/" + d.getDate() + " " + d.toTimeString().slice(0, 5); })() + " ・ " + (p.mirrorLog.ok ? p.mirrorLog.n + "件" : "失敗(" + p.mirrorLog.error + ")") : "まだ写していません"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 8,
+      marginTop: 10,
+      flexWrap: "wrap"
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    onClick: p.compareMirror,
+    style: {
+      ...S.smallSecondary,
+      flex: 1
+    }
+  }, "🔍 突き合わせる"), p.mirrorOn && /*#__PURE__*/React.createElement("button", {
+    onClick: () => p.runMirrorNow({
+      quiet: false
+    }),
+    style: {
+      ...S.smallSecondary,
+      flex: 1
+    }
+  }, "今すぐ写す")), p.mirrorReport && /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 10
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      ...S.recTableWrap,
+      marginTop: 0
+    }
+  }, /*#__PURE__*/React.createElement("table", {
+    style: S.recTable,
+    className: "num"
+  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, ["", "シート", "Supabase", "足りない", "違う", "消し残り", "Supabaseだけ"].map((h, i) => /*#__PURE__*/React.createElement("th", {
+    key: i,
+    style: {
+      ...S.recTh,
+      position: "static",
+      textAlign: i ? "right" : "left",
+      padding: "5px 6px",
+      fontSize: 12
+    }
+  }, h)))), /*#__PURE__*/React.createElement("tbody", null, SB_MIRROR_KINDS.map(k => {
+    const r = p.mirrorReport.sum[k];
+    const cell = (v, warn) => /*#__PURE__*/React.createElement("td", {
+      style: {
+        ...S.recTd,
+        textAlign: "right",
+        padding: "5px 6px",
+        color: warn && v ? "#9A3B26" : "#1C2B21",
+        fontWeight: warn && v ? 800 : 400
+      }
+    }, v);
+    return /*#__PURE__*/React.createElement("tr", {
+      key: k
+    }, /*#__PURE__*/React.createElement("td", {
+      style: {
+        ...S.recTd,
+        padding: "5px 6px",
+        fontWeight: 700,
+        whiteSpace: "nowrap"
+      }
+    }, SB_MIRROR_LABEL[k]), cell(r.gas), cell(r.sb), cell(r.missing, true), cell(r.differ, true), cell(r.gone, true), cell(r.extra, true));
+  })))), /*#__PURE__*/React.createElement("p", {
+    style: {
+      ...S.note,
+      marginTop: 6
+    }
+  }, p.mirrorReport.at, " 時点。件数は消したものを除きます。", p.mirrorReport.bad ? "「足りない・違う・消し残り」は、下のボタンでスプレッドシートに合わせられます。" : "スプレッドシートとSupabaseは一致しています。", "「Supabaseだけ」は、Supabaseを選んだ端末が書いたもので、合わせても消しません。"), p.mirrorReport.bad > 0 && p.mirrorOn && /*#__PURE__*/React.createElement("button", {
+    onClick: async () => {
+      await p.runMirrorNow({
+        quiet: false,
+        full: true
+      });
+      p.compareMirror();
+    },
+    style: {
+      ...S.smallPrimary,
+      width: "100%",
+      marginTop: 4
+    }
+  }, "Supabaseをスプレッドシートに合わせる(" + p.mirrorReport.bad + "件)"), p.mirrorReport.bad > 0 && !p.mirrorOn && /*#__PURE__*/React.createElement("p", {
+    style: S.note
+  }, "合わせるには、先に「Supabaseにも写す」をオンにしてください。"))), p.backend === "supabase" && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
     onClick: p.importFromGas,
     disabled: p.syncing,
     style: {
@@ -14487,6 +14959,13 @@ const S = {
     padding: "24px 8px"
   },
   // 防除記録の表(v9.51)。横に長いので枠の中だけ横に流し、散布日の列は左に貼り付ける
+  mirrorBox: {
+    marginTop: 12,
+    padding: "12px 12px 10px",
+    border: "1px solid #D3DCCB",
+    borderRadius: 8,
+    background: "#F7F9F4"
+  },
   recTableWrap: {
     overflowX: "auto",
     WebkitOverflowScrolling: "touch",
