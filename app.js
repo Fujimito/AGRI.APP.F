@@ -15,7 +15,7 @@ const {
 
 // 表示用のアプリ版数。更新を配布するときは sw.js の CACHE_VERSION も同じ番号に上げる
 // (キャッシュが切り替わらないと、画面の版数だけ新しくなって中身が古いままになる)
-const APP_VERSION = "v9.55";
+const APP_VERSION = "v9.56";
 // GASのウェブアプリURLの形。ここから外れた先へ送ると、防除記録(圃場名・作物・
 // 薬剤・記録者名・圃場の緯度経度)が第三者のサーバーへ渡ってしまう。
 // ただし一致しないURLの保存を止めることはしない。Googleが将来URLの形を変えたとき、
@@ -5169,7 +5169,7 @@ function App() {
   }, []);
   return /*#__PURE__*/React.createElement("div", {
     style: S.page,
-    className: "app-shell"
+    className: "app-shell" + (tab === "records" ? " tab-records" : "")
   }, /*#__PURE__*/React.createElement("header", {
     style: S.header,
     className: "no-print"
@@ -7283,7 +7283,7 @@ function RecordsTab(p) {
     className: "print-only"
   }, "防除記録 ", condText), /*#__PURE__*/React.createElement("div", {
     style: S.totalsBar,
-    className: "num"
+    className: "num rec-totals"
   }, [[sum.count, "件", "散布回数"], [sum.fieldCount, "圃場", "圃場数"], [dispArea(sum.areaA, p.areaUnitKey), areaSuffix(p.areaUnitKey), "合計面積"], [dispVol(sum.sprayL, p.volUnitKey), volSuffix(p.volUnitKey), "散布量"]].map((t, i) => /*#__PURE__*/React.createElement("div", {
     key: i,
     style: S.totalsItem
@@ -7393,7 +7393,7 @@ function RecordsTab(p) {
     className: "rec-table-wrap"
   }, /*#__PURE__*/React.createElement("table", {
     style: S.recTable,
-    className: "num"
+    className: "num rec-table"
   }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, ["散布日", "圃場", "作物", "実績面積(" + areaSuffix(p.areaUnitKey) + ")", "薬剤(倍率)", "散布量(" + volSuffix(p.volUnitKey) + ")", "記録者", "備考"].map((h, i) => /*#__PURE__*/React.createElement("th", {
     key: i,
     style: {
@@ -7410,6 +7410,7 @@ function RecordsTab(p) {
     return /*#__PURE__*/React.createElement("tr", {
       key: w.id
     }, /*#__PURE__*/React.createElement("td", {
+      "data-label": "散布日",
       style: {
         ...S.recTd,
         ...S.recStickyTd,
@@ -7417,6 +7418,7 @@ function RecordsTab(p) {
         whiteSpace: "nowrap"
       }
     }, r.date), /*#__PURE__*/React.createElement("td", {
+      "data-label": "圃場",
       style: {
         ...S.recTd,
         background: bg,
@@ -7434,16 +7436,20 @@ function RecordsTab(p) {
         fontWeight: 700,
         fontSize: "inherit",
         textAlign: "left",
-        textDecoration: field ? "none" : "underline dotted"
+        textDecoration: field ? "none" : "underline dotted",
+        whiteSpace: "normal",
+        overflowWrap: "anywhere"
       },
       title: "この圃場の履歴を見る"
     }, r.field)), /*#__PURE__*/React.createElement("td", {
+      "data-label": "作物",
       style: {
         ...S.recTd,
         background: bg,
         whiteSpace: "nowrap"
       }
-    }, r.crop), /*#__PURE__*/React.createElement("td", {
+    }, r.crop || null), /*#__PURE__*/React.createElement("td", {
+      "data-label": "実績面積(" + areaSuffix(p.areaUnitKey) + ")",
       style: {
         ...S.recTd,
         background: bg,
@@ -7451,6 +7457,7 @@ function RecordsTab(p) {
         whiteSpace: "nowrap"
       }
     }, r.areaA !== "" ? dispArea(r.areaA, p.areaUnitKey) : ""), /*#__PURE__*/React.createElement("td", {
+      "data-label": "薬剤(倍率)",
       style: {
         ...S.recTd,
         background: bg,
@@ -7466,6 +7473,7 @@ function RecordsTab(p) {
         color: "#66756a"
       }
     }, " ", c.ratio, "倍"))) : "—"), /*#__PURE__*/React.createElement("td", {
+      "data-label": "散布量(" + volSuffix(p.volUnitKey) + ")",
       style: {
         ...S.recTd,
         background: bg,
@@ -7474,18 +7482,20 @@ function RecordsTab(p) {
         fontWeight: 700
       }
     }, dispVol(r.sprayL, p.volUnitKey)), /*#__PURE__*/React.createElement("td", {
+      "data-label": "記録者",
       style: {
         ...S.recTd,
         background: bg,
         whiteSpace: "nowrap"
       }
     }, r.by), /*#__PURE__*/React.createElement("td", {
+      "data-label": "備考",
       style: {
         ...S.recTd,
         background: bg,
         minWidth: 120
       }
-    }, r.memo));
+    }, r.memo || null));
   })))), list.length > shown && /*#__PURE__*/React.createElement("button", {
     onClick: () => setShown(shown + RECORD_PAGE),
     style: {
@@ -15653,6 +15663,7 @@ const S = {
   },
   recTd: {
     padding: "6px 8px",
+    maxWidth: "16em",
     borderBottom: "1px solid #E4EADF",
     borderRight: "1px solid #EEF2EA",
     verticalAlign: "top"
@@ -15916,6 +15927,7 @@ const S = {
   },
   totalsNum: {
     fontSize: 24,
+    whiteSpace: "nowrap",
     fontWeight: 800,
     color: "#1C2B21",
     lineHeight: 1.1
