@@ -1,51 +1,30 @@
 // ════════════════════════════════════════════════════════
-//  薬液調合ノート — 防除記録受信スクリプト v3(Google Apps Script)
+//  薬液調合ノート — スプレッドシートの写しスクリプト(Google Apps Script)
 //  ★1回の散布 = シート1行(薬剤は1つのセルにまとめて記載)
 //
-//  【新規設置】
-//  1. Googleスプレッドシートを新規作成
-//  2. 拡張機能 → Apps Script → このコードを貼り付けて保存
-//  3. デプロイ → 新しいデプロイ → ウェブアプリ
-//     (実行: 自分 ／ アクセス: 全員)
-//  4. ウェブアプリのURL(…/exec)をアプリの設定に貼り付け
+//  v9.57 から、アプリの記録は Supabase(データベース)にだけ送られます。
+//  このスクリプトは、その記録を1時間ごとに取りに行って、このスプレッドシートの
+//  「圃場マスタ」「作業」「薬剤マスタ」「防除記録」に写します。アプリの設定に
+//  このスクリプトのURLを入れる必要はもうありません。
 //
-//  【農薬データ(chemdb.json)の置き場所】
-//  アプリには農薬登録データを同梱していません(FAMICの利用規約により再配布しない
-//  方針のため)。各自でデータを用意し、このスクリプト経由で端末に配ります。
-//  1. リポジトリ直下で `python tools/update_chemdb.py` を実行し chemdb.json を作る
-//     (できたファイルはリポジトリにコミットしないこと)
-//  2. 自分のGoogleドライブに chemdb.json をアップロードする
-//  3. そのファイルを開いたときのURL
-//     https://drive.google.com/file/d/【ここがファイルID】/view
-//     からファイルIDをコピーする
-//  4. Apps Script の左メニュー「プロジェクトの設定」(歯車)→「スクリプト プロパティ」
-//     → プロパティ名: CHEMDB_FILE_ID ／ 値: 手順3のファイルID → 保存
-//     ※未設定の場合はドライブ内で "chemdb.json" という名前のファイルを探します。
-//       同名ファイルが複数あると意図しないほうを掴むので、IDの設定を推奨します。
-//  5. デプロイ → デプロイを管理 → 鉛筆 → バージョン「新バージョン」→ デプロイ
-//  6. 各端末のアプリで 設定タブ →「農薬データ」→「⬇ 農薬データを取り込む」
-//  取り込んだデータは端末内(IndexedDB)に保存されるので、以後は圏外でも検索できます。
+//  【設置・更新】
+//  1. 拡張機能 → Apps Script → このコードを貼り付けて保存
+//  2. 上の関数の選択欄で「installSheetSync」を選び ▶実行(1回だけ)
+//     初回は権限の確認が出ます(外部への接続・トリガーの管理)。許可すると
+//     その場で1回写し、以後は1時間ごとに自動で動きます。
+//     詳しくは、ファイルの末尾「Supabase の変更をスプレッドシートに写す」を参照。
+//  3. Supabase の休止を防ぐ「installSupabaseKeepAlive」も、まだなら1回実行
+//  ※ ウェブアプリのデプロイは、古い版のアプリを使う端末が残っていなければ不要です
+//    (doPost は念のため残してあります)。
 //
-//  【v2からの更新】
-//  1. Apps Script のコードをこの内容に差し替えて保存
-//  2. シート下部のタブ「防除記録」を右クリック → 名前を変更
-//     (例:「防除記録_旧」)※旧形式のデータを残すため
-//  3. デプロイ → デプロイを管理 → 鉛筆 → バージョン「新バージョン」→ デプロイ
-//     (URLは変わらないので、スマホ側の再設定は不要)
-//  次の受信時に、新しい1行形式の「防除記録」シートが自動で作られます。
+//  【農薬データ(chemdb.json)】
+//  v9.53 から Supabase の Storage「chemdb」から配っています(supabase/README.md)。
+//  以下の CHEMDB_FILE_ID は、古い版のアプリ向けに残してある仕組みです。
 //
-//  【合言葉(SHARED_SECRET)の設定 ※強く推奨】
-//  ウェブアプリのアクセスを「全員」にしている都合上、/exec のURLさえ
-//  知られると、第三者が記録の追記・チーム共有データの読み出し/上書きを
-//  実行できてしまいます。これを防ぐため、合言葉を設定してください。
-//  1. Apps Script の左メニュー「プロジェクトの設定」(歯車)を開く
-//  2. 「スクリプト プロパティ」→「スクリプト プロパティを追加」
-//  3. プロパティ名: SHARED_SECRET ／ 値: 任意の長い文字列
-//     (推測されにくいもの。例: 英数字20文字以上。パスワードの使い回しは避ける)
-//  4. 「スクリプト プロパティを保存」を押す
-//  5. アプリ側の設定画面の「合言葉」欄に、同じ文字列を入力する
-//  ※未設定でも従来どおり動きます(既存の設置を壊さないため)。ただし
-//    その場合はアプリの接続テストに「未設定です」と表示されます。
+//  【合言葉(SHARED_SECRET)】
+//  ウェブアプリを公開したままにする場合だけ意味があります。アプリ側の入力欄は
+//  v9.57 でなくしました。ウェブアプリを使わないなら「デプロイを管理」で
+//  アーカイブしておくと安全です。
 // ════════════════════════════════════════════════════════
 
 const SHEET_NAME = "防除記録";
@@ -662,7 +641,9 @@ function pushRecLogs_(logs) {
 //
 // 書き込みは最後に1回の setValues でまとめる。1行ずつ setValue を呼ぶと
 // 件数ぶんラウンドトリップが発生し、初回の一括投入で6分制限に当たる。
-function upsertRows_(sh, headers, idCol, editCol, incoming, toRow, team, logKind) {
+// skipSame: 編集日時が同じ行は書き直さない(Supabase からの写しで使う。v9.57)。
+//   端末からの押し込みでは使わない(同じ編集日時で中身だけ違う古い端末がありうるため)
+function upsertRows_(sh, headers, idCol, editCol, incoming, toRow, team, logKind, skipSame) {
   const width = headers.length;
   const last = sh.getLastRow();
   const rows = last >= 2 ? sh.getRange(2, 1, last - 1, width).getValues() : [];
@@ -718,7 +699,7 @@ function upsertRows_(sh, headers, idCol, editCol, incoming, toRow, team, logKind
       const i = idx[key];
       const prevEdit = String(rows[i][editCol] || "");
       const newEdit = String(item.updatedAt || "");
-      if (newEdit && prevEdit && newEdit < prevEdit) {
+      if (newEdit && prevEdit && (newEdit < prevEdit || (skipSame && newEdit === prevEdit))) {
         skipped++;
         continue;
       }
@@ -1778,5 +1759,162 @@ function installSupabaseKeepAlive() {
 function removeSupabaseKeepAlive() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
     if (t.getHandlerFunction() === "keepSupabaseAlive") ScriptApp.deleteTrigger(t);
+  });
+}
+
+// ══════════ Supabase の変更をスプレッドシートに写す(v9.57) ══════════
+// v9.53〜v9.56 は「スプレッドシートにも写す」をオンにした端末が、Supabase の変更を
+// このスクリプトへ送っていた。その端末を誰かが開いていないとシートが止まり、
+// 写しを持たない端末が書いた行が漏れることがあった(2026-12-23 に NCT で1件)。
+// v9.57 から、このスクリプトが1時間ごとに Supabase へ取りに行く。端末は Supabase に送るだけ。
+//
+// 【使い方】エディタで関数「installSheetSync」を選んで ▶実行 を1回押す。
+//   初回は権限の確認が出る(外部への接続・トリガーの管理)。許可すると、その場で1回写し、
+//   以後は1時間ごとに動く。最初の1回は全件を読むので少し時間がかかる。
+//   止めるときは関数「removeSheetSync」を実行する。
+// 【どのチームを写すか】既定はシートの「作業」「圃場マスタ」にあるチームコードすべて。
+//   絞りたいときはスクリプト プロパティ SB_SYNC_TEAMS に「NCT,ABC」のようにカンマ区切りで入れる。
+// 【ログイン】アプリと同じく匿名で Supabase に入り、写すチームに参加する
+//   (チームの名簿に「スプレッドシート」として1件増える)。更新用の鍵はスクリプト プロパティ
+//   SB_SYNC_RT に、どこまで写したかは SB_SYNC_CURSOR:チームコード に覚える。
+//   全部写し直したいときは SB_SYNC_CURSOR:… を消してから syncFromSupabase を実行する
+//   (同じ編集日時の行は書き直さないので、シートが荒れることはない)。
+const SB_BASE = "https://iyssfgchyczietfbnuqy.supabase.co";
+const SB_SYNC_CHUNK = 300;          // シートへ一度に書く件数
+const SB_SYNC_TIME_MS = 270000;     // 4分半で切り上げる(1回の実行は6分まで。続きは次回)
+const SB_SYNC_KINDS = [
+  // [Supabase の種類, シートの取り方, 見出し, ID列, 編集日時列, 行の作り方, 履歴の種類]
+  ["fields", function () { return getFieldSheet_(); }, FIELD_HEADERS, FIELD_ID_COL, FIELD_EDIT_COL, fieldRow_, "圃場"],
+  ["chems",  function () { return getChemSheet_(); },  CHEM_HEADERS,  CHEM_ID_COL,  CHEM_EDIT_COL,  chemRow_,  null],
+  ["works",  function () { return getWorkSheet_(); },  WORK_HEADERS,  WORK_ID_COL,  WORK_EDIT_COL,  workRow_,  null],
+];
+
+function sbFetch_(path, body, token) {
+  const res = UrlFetchApp.fetch(SB_BASE + path, {
+    method: "post",
+    contentType: "application/json",
+    headers: { apikey: SB_PING_KEY, Authorization: "Bearer " + (token || SB_PING_KEY) },
+    payload: JSON.stringify(body || {}),
+    muteHttpExceptions: true,
+  });
+  let data = null;
+  try { data = JSON.parse(res.getContentText()); } catch (e) { /* 下で失敗として扱う */ }
+  return { code: res.getResponseCode(), body: data, text: String(res.getContentText()).slice(0, 200) };
+}
+
+// 匿名ログイン。更新用の鍵があればそれで入り直し、使えなければ新しく入る
+function sbSession_() {
+  const props = PropertiesService.getScriptProperties();
+  const rt = props.getProperty("SB_SYNC_RT");
+  if (rt) {
+    const r = sbFetch_("/auth/v1/token?grant_type=refresh_token", { refresh_token: rt });
+    if (r.code === 200 && r.body && r.body.access_token) {
+      props.setProperty("SB_SYNC_RT", r.body.refresh_token);
+      return r.body.access_token;
+    }
+  }
+  const s = sbFetch_("/auth/v1/signup", { data: {} });
+  if (s.code !== 200 || !s.body || !s.body.access_token) {
+    throw new Error("Supabase にログインできません: HTTP " + s.code + " " + s.text);
+  }
+  props.setProperty("SB_SYNC_RT", s.body.refresh_token);
+  return s.body.access_token;
+}
+
+function sbRpc_(token, name, args) {
+  const r = sbFetch_("/rest/v1/rpc/" + name, args, token);
+  if (r.code !== 200) throw new Error("Supabase " + name + " 失敗: HTTP " + r.code + " " + r.text);
+  return r.body;
+}
+
+// 写すチーム。プロパティがあればそれ、無ければシートにあるチームコード全部
+function sheetSyncTeams_() {
+  const fixed = PropertiesService.getScriptProperties().getProperty("SB_SYNC_TEAMS");
+  if (fixed) return fixed.split(",").map(function (t) { return t.trim(); }).filter(String);
+  const seen = {}, out = [];
+  [getWorkSheet_(), getFieldSheet_()].forEach(function (sh) {
+    const last = sh.getLastRow();
+    if (last < 2) return;
+    sh.getRange(2, 2, last - 1, 1).getValues().forEach(function (r) {
+      const t = String(r[0] == null ? "" : r[0]).trim();
+      if (t && !seen["k" + t]) { seen["k" + t] = true; out.push(t); }
+    });
+  });
+  return out;
+}
+
+// Supabase の1行を、端末が送っていたのと同じ形の1件にする
+function sbRowToItem_(row) {
+  const data = row.data || {};
+  const item = {};
+  Object.keys(data).forEach(function (k) { item[k] = data[k]; });
+  item.id = data.id !== undefined && data.id !== null && data.id !== "" ? data.id : row.id;
+  if (row.deleted) item.deleted = true;
+  return item;
+}
+
+function syncFromSupabase() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) return { ok: false, error: "busy" };
+  const started = Date.now();
+  const props = PropertiesService.getScriptProperties();
+  const out = { ok: true, teams: {} };
+  try {
+    const token = sbSession_();
+    const teams = sheetSyncTeams_();
+    for (let t = 0; t < teams.length; t++) {
+      const team = teams[t];
+      const sum = { fields: 0, chems: 0, works: 0, ledgerAdded: 0, ledgerUpdated: 0 };
+      out.teams[team] = sum;
+      sbRpc_(token, "tm_join", { p_team: team, p_recorder: "スプレッドシート", p_device: "gas" });
+      const key = "SB_SYNC_CURSOR:" + team;
+      let cursor = Number(props.getProperty(key)) || 0;
+      for (;;) {
+        if (Date.now() - started > SB_SYNC_TIME_MS) { out.more = true; break; }
+        const j = sbRpc_(token, "tm_pull", { p_team: team, p_since: cursor });
+        if (!j || !j.ok) throw new Error("tm_pull が失敗しました");
+        SB_SYNC_KINDS.forEach(function (k) {
+          // 同じ行が何度も来たら番号(rev)の大きいほう
+          const byId = {};
+          (j[k[0]] || []).forEach(function (row) {
+            const id = "k" + String(row.id);
+            if (!byId[id] || byId[id].rev < row.rev) byId[id] = row;
+          });
+          const items = Object.keys(byId).map(function (id) { return sbRowToItem_(byId[id]); });
+          for (let i = 0; i < items.length; i += SB_SYNC_CHUNK) {
+            const res = upsertRows_(k[1](), k[2], k[3], k[4], items.slice(i, i + SB_SYNC_CHUNK), k[5], team, k[6], true);
+            sum[k[0]] += res.added + res.updated;
+            // 台帳(防除記録)は作業から書く。端末からの pushWorks と同じ
+            if (k[0] === "works") {
+              const lg = ledgerSyncWorks_(res.applied, team);
+              sum.ledgerAdded += lg.added;
+              sum.ledgerUpdated += lg.updated;
+            }
+          }
+        });
+        // 書けたところまで覚える。途中で止まっても、次回はここから
+        if (!(Number(j.cursor) > cursor)) break;   // 進まなければ次回(書いて間もない行は1分待つ)
+        cursor = Number(j.cursor);
+        props.setProperty(key, String(cursor));
+        if (!j.more) break;
+      }
+      if (out.more) break;
+    }
+  } finally {
+    lock.releaseLock();
+  }
+  console.log(JSON.stringify(out));
+  return out;
+}
+
+function installSheetSync() {
+  removeSheetSync();
+  ScriptApp.newTrigger("syncFromSupabase").timeBased().everyHours(1).create();
+  // 入れたその場で1回写して、つながることを確かめる
+  return syncFromSupabase();
+}
+function removeSheetSync() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === "syncFromSupabase") ScriptApp.deleteTrigger(t);
   });
 }
