@@ -15,12 +15,7 @@ const {
 
 // 表示用のアプリ版数。更新を配布するときは sw.js の CACHE_VERSION も同じ番号に上げる
 // (キャッシュが切り替わらないと、画面の版数だけ新しくなって中身が古いままになる)
-const APP_VERSION = "v9.56";
-// GASのウェブアプリURLの形。ここから外れた先へ送ると、防除記録(圃場名・作物・
-// 薬剤・記録者名・圃場の緯度経度)が第三者のサーバーへ渡ってしまう。
-// ただし一致しないURLの保存を止めることはしない。Googleが将来URLの形を変えたとき、
-// 正しいURLを保存できずアプリが使えなくなるほうが害が大きいため、警告に留める。
-const GAS_URL_RE = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/;
+const APP_VERSION = "v9.57";
 // 地図ラベル(LeafletのTooltipはHTML文字列として解釈されるため、
 // 圃場名・作物名に記号が含まれてもタグとして実行されないようエスケープする)
 function escapeHtml(s) {
@@ -1537,413 +1532,6 @@ const makeSbBackend = opt => {
     call
   };
 };
-// GAS の pull(since を空にした全件)の応答を、Supabase へ送る形にする(v9.50・移行の段階3)。
-// スプレッドシートの3枚(圃場マスタ・作業・薬剤マスタ)を、そのまま Supabase に移すのに使う。
-// 中身はアプリが GAS へ送っていたものと同じ形なので、手を入れるのは次だけ:
-//   ・serverAt(GAS が付けた時刻)は Supabase では番号 rev が代わりをするので外す
-//   ・作業の実績入力日時は、GAS は日付(reportedAt)と時刻つき(reportedAtTime)に分けて返す。
-//     アプリが送る形(reportedAt に時刻つき)に戻す
-//   ・ID が無い行・作業日の無い作業は壊れた行なので入れない(削除の印だけの行は残す)
-const gasPullToSbItems = j => {
-  const strip = (o, keys) => {
-    const c = {
-      ...o
-    };
-    keys.forEach(k => delete c[k]);
-    return c;
-  };
-  const hasId = x => x && x.id !== undefined && x.id !== null && x.id !== "" && !(typeof x.id === "number" && isNaN(x.id));
-  return {
-    fields: (j && j.fields || []).filter(hasId).map(f => strip(f, ["serverAt"])),
-    works: (j && j.works || []).filter(hasId).filter(w => w.deleted || w.workDate).map(w => {
-      const o = strip(w, ["serverAt", "reportedAtTime"]);
-      o.reportedAt = String(w.reportedAtTime || w.reportedAt || "");
-      return o;
-    }),
-    chems: (j && j.chems || []).filter(hasId).map(c => strip(c, ["serverAt"]))
-  };
-};
-// ── 並行運用(v9.52・移行の段階4) ──
-// 並行運用中はスプレッドシート(GAS)が正本。Supabase はその写し。
-// 1行の「中身の指紋」。消した行は中身を問わず "D"(Supabase は消した行の中身を残すため)。
-// GAS から来た1件と、Supabase に入っている1行とで同じ指紋になるようにしてある
-// (Supabase の data は、送った1件から baseRev・touch・deleted を除いたもの)
-const sbMirrorKey = it => {
-  if (it.deleted) return "D";
-  const c = {
-    ...it
-  };
-  delete c.deleted;
-  return sbHash(c);
-};
-const sbRowKey = row => row.deleted ? "D" : sbHash(row.data || {});
-const SB_MIRROR_KINDS = ["fields", "chems", "works"];
-const SB_MIRROR_LABEL = {
-  fields: "圃場",
-  works: "作業",
-  chems: "薬剤"
-};
-// スプレッドシート(gas: gasPullToSbItems の結果)と Supabase(sb: dump の rows)を突き合わせる。
-//   missing … スプレッドシートにあって Supabase に無い(または消えている)
-//   differ  … 両方にあるが中身が違う
-//   gone    … スプレッドシートでは消したのに Supabase に残っている
-//   extra   … Supabase にだけある(Supabase を選んだ端末が書いたもの)。直さずに知らせるだけ
-//   todo    … Supabase をスプレッドシートに合わせるために送る行
-function mirrorDiff(gas, sb) {
-  const out = {};
-  SB_MIRROR_KINDS.forEach(kind => {
-    const rows = new Map(((sb || {})[kind] || []).map(r => [String(r.id), r]));
-    const r = {
-      gas: 0,
-      sb: 0,
-      missing: [],
-      differ: [],
-      gone: [],
-      extra: [],
-      todo: []
-    };
-    rows.forEach(row => {
-      if (!row.deleted) r.sb++;
-    });
-    const seen = new Set();
-    ((gas || {})[kind] || []).forEach(it => {
-      const id = String(it.id);
-      seen.add(id);
-      const row = rows.get(id);
-      if (!it.deleted) r.gas++;
-      if (it.deleted) {
-        if (row && !row.deleted) {
-          r.gone.push(id);
-          r.todo.push(it);
-        }
-        return;
-      }
-      if (!row || row.deleted) {
-        r.missing.push(id);
-        r.todo.push(it);
-      } else if (sbRowKey(row) !== sbMirrorKey(it)) {
-        r.differ.push(id);
-        r.todo.push(it);
-      }
-    });
-    rows.forEach((row, id) => {
-      if (!row.deleted && !seen.has(id)) r.extra.push(id);
-    });
-    out[kind] = r;
-  });
-  return out;
-}
-const SB_MIRROR_KEY = "tankmix:sbmirror";
-// スプレッドシートの変更を Supabase に写す。
-//   opt.gasPull(since) … GAS の pull の応答を返す(通信できなければ null)
-//   opt.sb             … makeSbBackend の戻り値
-//   opt.full           … 最初から全部見直す。Supabase の中身を読んで、違う行だけ送る
-// 送った行の指紋を端末に覚えておき、次からは変わった行だけを送る。
-// 途中で止まったら受信の印(at)を進めないので、次回はその続きから写し直す
-async function runMirror(opt) {
-  const store = opt.store,
-    team = String(opt.team || "").trim();
-  const who = {
-    team,
-    by: opt.by || "",
-    deviceId: opt.deviceId || ""
-  };
-  let st = null;
-  try {
-    st = JSON.parse(store.getItem(SB_MIRROR_KEY) || "null");
-  } catch (e) {/* 読めなければ最初から */}
-  if (!st || st.team !== team || !st.keys) st = {
-    team,
-    at: "",
-    keys: {
-      fields: {},
-      works: {},
-      chems: {}
-    }
-  };
-  const saveSt = () => {
-    try {
-      store.setItem(SB_MIRROR_KEY, JSON.stringify(st));
-    } catch (e) {/* 容量不足。次回は全部見直すだけ */}
-  };
-  const full = !!opt.full || !st.at;
-  // 全部見直すときの Supabase の行(種類ごと id → 行)。Supabase のほうが新しい行を上書きしないために使う
-  const sbById = {};
-  if (full) {
-    // Supabase に今ある中身を指紋にして覚え直す。違う行だけを送るため
-    const d = await opt.sb.call({
-      ...who,
-      type: "dump"
-    });
-    if (!d || !d.ok) return {
-      ok: false,
-      error: d && d.error || "Supabaseを読めませんでした"
-    };
-    SB_MIRROR_KINDS.forEach(kind => {
-      const m = {};
-      const byId = new Map();
-      (d.rows[kind] || []).forEach(row => {
-        m[String(row.id)] = sbRowKey(row);
-        byId.set(String(row.id), row);
-      });
-      st.keys[kind] = m;
-      sbById[kind] = byId;
-    });
-  }
-  const j = await opt.gasPull(full ? "" : st.at);
-  if (!j || !j.ok) return {
-    ok: false,
-    error: j && j.error === "auth" ? "共有パスワードが違います" : j && j.error || "スプレッドシートを読めませんでした"
-  };
-  const items = gasPullToSbItems(j);
-  const sent = {
-      fields: 0,
-      works: 0,
-      chems: 0
-    },
-    chunk = opt.chunk || 200;
-  for (const kind of SB_MIRROR_KINDS) {
-    const keys = st.keys[kind];
-    // 消した行で Supabase に無いものは、送らなくてよい
-    // Supabase のほうが新しく直されている行は送らない(v9.54)。
-    // 切り替えの全部見直しで、Supabase を選んだ端末の新しい編集を古いシートの中身で戻してしまうため。
-    // その行は、あとの runSheetBackfill がスプレッドシートへ送る
-    const todo = items[kind].filter(it => {
-      const k = sbMirrorKey(it);
-      const cur = keys[String(it.id)];
-      if (sbById[kind]) {
-        const row = sbById[kind].get(String(it.id));
-        if (row && sbRowNewer(row, it)) return false;
-      }
-      return cur !== k && !(k === "D" && cur === undefined && full);
-    });
-    for (let i = 0; i < todo.length; i += chunk) {
-      const part = todo.slice(i, i + chunk);
-      const r = await opt.sb.call({
-        ...who,
-        type: "forcePush",
-        kind,
-        items: part
-      });
-      if (!r || !r.ok) {
-        saveSt();
-        return {
-          ok: false,
-          sent,
-          error: SB_MIRROR_LABEL[kind] + "を写せませんでした" + (r && r.error ? "(" + r.error + ")" : "(電波を確認してください)")
-        };
-      }
-      const done = new Set(r.applied);
-      part.forEach(it => {
-        const id = String(it.id);
-        if (done.has(id)) {
-          keys[id] = sbMirrorKey(it);
-          sent[kind]++;
-        }
-      });
-    }
-  }
-  st.at = String(j.serverTime || "");
-  saveSt();
-  return {
-    ok: true,
-    full,
-    sent
-  };
-}
-// ── 切り替えたあとのスプレッドシートへの写し(v9.53・移行の段階5) ──
-// 送り先を Supabase にした端末が、Supabase の変更をスプレッドシート(GAS)にも送る。
-// 最初のシーズンはスプレッドシートを控えとして残すため。向きは runMirror の逆。
-//   opt.gasPush(type, items) … GAS の pushFields / pushChems / pushWorks の応答を返す
-// 位置(Supabase の rev)と送った行の指紋を端末に覚えておき、変わった行だけを送る。
-// 位置は切り替えのとき(または「写す」をオンにしたとき)に今の Supabase に合わせる(sheetMirrorSeed)。
-// それより前の変更は写さない(切り替えの直前に両方を揃えてあるので、写す必要がない)
-const SB_SHEET_KEY = "tankmix:sbsheet";
-const SB_SHEET_TYPE = {
-  fields: "pushFields",
-  chems: "pushChems",
-  works: "pushWorks"
-};
-function sheetMirrorSeed(store, team, cursor, rows) {
-  const st = {
-    team: String(team || "").trim(),
-    cursor: Number(cursor) || 0,
-    keys: {
-      fields: {},
-      works: {},
-      chems: {}
-    }
-  };
-  SB_MIRROR_KINDS.forEach(kind => {
-    ((rows || {})[kind] || []).forEach(row => {
-      st.keys[kind][String(row.id)] = sbRowKey(row);
-    });
-  });
-  try {
-    store.setItem(SB_SHEET_KEY, JSON.stringify(st));
-  } catch (e) {/* 容量不足 */}
-  return st;
-}
-async function runSheetMirror(opt) {
-  const store = opt.store,
-    team = String(opt.team || "").trim();
-  let st = null;
-  try {
-    st = JSON.parse(store.getItem(SB_SHEET_KEY) || "null");
-  } catch (e) {/* 下で知らせる */}
-  if (!st || st.team !== team || !st.keys) return {
-    ok: false,
-    error: "写し始めの位置がありません。「スプレッドシートにも写す」をオンにし直してください"
-  };
-  const saveSt = () => {
-    try {
-      store.setItem(SB_SHEET_KEY, JSON.stringify(st));
-    } catch (e) {/* 容量不足。次回また送るだけ */}
-  };
-  const c = await opt.sb.call({
-    team,
-    by: opt.by || "",
-    deviceId: opt.deviceId || "",
-    type: "changes",
-    since: st.cursor
-  });
-  if (!c || !c.ok) return {
-    ok: false,
-    error: c && c.error || "Supabaseを読めませんでした"
-  };
-  const sent = {
-      fields: 0,
-      works: 0,
-      chems: 0
-    },
-    chunk = opt.chunk || 200;
-  for (const kind of SB_MIRROR_KINDS) {
-    // 同じ行が何度も来たら番号の大きいほう
-    const byId = new Map();
-    (c.rows[kind] || []).forEach(row => {
-      const id = String(row.id);
-      const prev = byId.get(id);
-      if (!prev || prev.rev < row.rev) byId.set(id, row);
-    });
-    const keys = st.keys[kind] || (st.keys[kind] = {});
-    const todo = [];
-    byId.forEach((row, id) => {
-      const k = sbRowKey(row);
-      if (keys[id] === k) return;
-      const data = row.data || {};
-      const item = {
-        ...data,
-        id: data.id !== undefined && data.id !== null && data.id !== "" ? data.id : row.id
-      };
-      if (row.deleted) item.deleted = true;
-      todo.push({
-        id,
-        k,
-        item
-      });
-    });
-    for (let i = 0; i < todo.length; i += chunk) {
-      const part = todo.slice(i, i + chunk);
-      const j = await opt.gasPush(SB_SHEET_TYPE[kind], part.map(x => x.item));
-      if (!j || !j.ok) {
-        saveSt();
-        return {
-          ok: false,
-          sent,
-          error: SB_MIRROR_LABEL[kind] + "をスプレッドシートに写せませんでした" + (j && j.error ? "(" + (j.error === "auth" ? "共有パスワードが違います" : j.error) + ")" : "(電波を確認してください)")
-        };
-      }
-      part.forEach(x => {
-        keys[x.id] = x.k;
-        sent[kind]++;
-      });
-    }
-  }
-  st.cursor = Number(c.cursor) || st.cursor;
-  saveSt();
-  return {
-    ok: true,
-    sent
-  };
-}
-// 編集日時(updatedAt)を比べられる形にする。
-// スプレッドシートを通ると Date の文字列("Wed Sep 16 2026 …")に化けていることがあるので ISO に揃える。
-// 読めなければ ""(どちらが新しいか分からない扱い)
-const editIso = v => {
-  const s = String(v == null ? "" : v).trim();
-  if (!s) return "";
-  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) return s;
-  const d = new Date(s);
-  return isNaN(d) ? "" : d.toISOString();
-};
-// Supabase の1行のほうが、スプレッドシートの1件より新しく直されているか
-const sbRowNewer = (row, it) => {
-  const a = editIso((row.data || {}).updatedAt),
-    b = editIso(it && it.updatedAt);
-  return !!a && !!b && a > b;
-};
-// 写し始め(切り替え・「スプレッドシートにも写す」をオン)のときに、
-// スプレッドシートに無い行・スプレッドシートのほうが古い行を送る(v9.54)。
-//   gas    … gasPullToSbItems の結果(スプレッドシートの全件)
-//   sbRows … Supabase の dump / baseline の rows
-// v9.53 は「写し始めの時点の Supabase はスプレッドシートと同じ」とみなしていた。
-// 実際は Supabase を選んだ端末(写しオフ)が書いた行がスプレッドシートに無いことがあり、
-// それが一度も送られないままになっていた(2026-12-23 に NCT で1件)
-function sheetBackfillTodo(gas, sbRows) {
-  const out = {};
-  SB_MIRROR_KINDS.forEach(kind => {
-    const g = new Map(((gas || {})[kind] || []).map(it => [String(it.id), it]));
-    const todo = [];
-    ((sbRows || {})[kind] || []).forEach(row => {
-      const id = String(row.id);
-      const it = g.get(id);
-      if (!it) {
-        if (row.deleted) return; // 消した行でスプレッドシートにも無いものは送らなくてよい
-      } else if (sbRowKey(row) === sbMirrorKey(it) || !sbRowNewer(row, it)) return;
-      const data = row.data || {};
-      const item = {
-        ...data,
-        id: data.id !== undefined && data.id !== null && data.id !== "" ? data.id : row.id
-      };
-      if (row.deleted) item.deleted = true;
-      todo.push(item);
-    });
-    out[kind] = todo;
-  });
-  return out;
-}
-//   opt.sbRows / opt.gasPull(since) / opt.gasPush(type, items) / opt.chunk
-async function runSheetBackfill(opt) {
-  const j = await opt.gasPull("");
-  if (!j || !j.ok) return {
-    ok: false,
-    error: j && j.error === "auth" ? "共有パスワードが違います" : j && j.error || "スプレッドシートを読めませんでした"
-  };
-  const todo = sheetBackfillTodo(gasPullToSbItems(j), opt.sbRows);
-  const sent = {
-      fields: 0,
-      works: 0,
-      chems: 0
-    },
-    chunk = opt.chunk || 200;
-  for (const kind of SB_MIRROR_KINDS) {
-    const list = todo[kind];
-    for (let i = 0; i < list.length; i += chunk) {
-      const part = list.slice(i, i + chunk);
-      const r = await opt.gasPush(SB_SHEET_TYPE[kind], part);
-      if (!r || !r.ok) return {
-        ok: false,
-        sent,
-        error: SB_MIRROR_LABEL[kind] + "をスプレッドシートに送れませんでした" + (r && r.error ? "(" + (r.error === "auth" ? "共有パスワードが違います" : r.error) + ")" : "(電波を確認してください)")
-      };
-      sent[kind] += part.length;
-    }
-  }
-  return {
-    ok: true,
-    sent
-  };
-}
 // 2件目以降にだけ端末IDを混ぜる理由。
 //
 // nth は「この端末が持っている作業」だけを見て空き番号を探す(makeWork)。
@@ -2493,29 +2081,16 @@ function App() {
   // 予定薬液量は「面積 ÷ 10 × 投下量」で出せるので、投下量さえ残っていれば
   // 作業を作る時点で計算できる。
   const [dayRateRaw, setDayRateRaw] = useState(() => load("tankmix:dayrate", null));
-  const [gasUrl, setGasUrlState] = useState(() => localStorage.getItem("tankmix:gasurl") || "");
-  // 送り先の種類(v9.49)。"gas" か "supabase"。
-  // v9.53(移行の段階5)から、まだ決めていない端末の既定は Supabase。
-  // ただし GAS の URL が入っている端末(今まで GAS で使っていた端末)は GAS のまま。
-  // その端末は設定タブの「Supabaseに切り替える」で、揃えてから切り替える。
-  // 決めた値は書いておく(送信の各所が localStorage を直接読むため)
-  const [backend, setBackendState] = useState(() => {
-    let b = localStorage.getItem("tankmix:backend");
-    if (b !== "gas" && b !== "supabase") {
-      b = (localStorage.getItem("tankmix:gasurl") || "").trim() ? "gas" : "supabase";
-      try {
-        localStorage.setItem("tankmix:backend", b);
-      } catch (e) {/* 容量不足。次回も同じ判定になるだけ */}
-    }
-    return b;
+  // 送り先は Supabase だけ(v9.57)。v9.49〜v9.56 にあった「GAS へ直接送る」は、全端末の切り替えが
+  // 済んだので消した。スプレッドシートへは GAS が1時間ごとに Supabase から取りに行く(Code.gs の syncFromSupabase)。
+  // 移行のときだけ使っていた端末の覚え書きも、起動のたびに片付ける
+  useState(() => {
+    try {
+      localStorage.setItem("tankmix:backend", "supabase");
+      ["tankmix:gasurl", "tankmix:authkey", "tankmix:mirror", "tankmix:mirrorlog", "tankmix:sbmirror", "tankmix:sheetmirror", "tankmix:sheetlog", "tankmix:sbsheet", "tankmix:ledgercheck", "tankmix:ledgerplan"].forEach(k => localStorage.removeItem(k));
+    } catch (e) {/* 読み書きできない端末。送り先は下で固定しているので困らない */}
+    return true;
   });
-  const setBackend = v => {
-    const b = v === "supabase" ? "supabase" : "gas";
-    setBackendState(b);
-    localStorage.setItem("tankmix:backend", b);
-  };
-  // 送り先が決まっているか。GAS は URL、Supabase はつなぎ先が決まっているので常に決まっている
-  const sendTarget = backend === "supabase" ? SB_URL : gasUrl.trim();
   const [recorder, setRecorderState] = useState(() => localStorage.getItem("tankmix:recorder") || "");
   const [teamCode, setTeamCodeState] = useState(() => localStorage.getItem("tankmix:teamcode") || "");
   // この起動時のチームコード。変更を検知するためだけに使う。
@@ -2538,11 +2113,6 @@ function App() {
   // を消してしまっていたが、pushProgress が頻繁に呼ばれる経路になった今は
   // 再入防止が要る。旧 syncPending にあったのと同じ理由)
   const pushingRef = useRef(false);
-  // v9.17: 古いGAS(ledgerSyncWorks_を持たない、Code.gsを貼り替えていない版)へ
-  // 繋いだままpushWorksを送り続けると、台帳(防除記録)が更新されていない
-  // という警告を毎回(自動送信は1.5秒おき)出すことになり、うるさい。
-  // セッション中1回だけに絞るためのref
-  const oldGasLedgerWarnedRef = useRef(false);
   // 農薬データ(IndexedDB)の状態。null = 未取り込み、{count, savedAt} = 取り込み済み
   const [chemDbInfo, setChemDbInfo] = useState(null);
   const [chemDbBusy, setChemDbBusy] = useState(false); // 取り込み中(ボタンの二重押し防止)
@@ -2557,14 +2127,7 @@ function App() {
   // 作期の開始日。この日以降の実績だけを農薬使用回数としてカウントする
   const [seasonStart, setSeasonStartState] = useState(() => localStorage.getItem("tankmix:seasonstart") || new Date().getFullYear() + "-01-01");
   const [mapEngine, setMapEngineState] = useState(() => localStorage.getItem("tankmix:mapengine") || "leaflet");
-  // 共有パスワード。GAS側のスクリプトプロパティ SHARED_SECRET と同じ文字列を入れる。
-  // これが合わないとGASが記録を受け付けない(GAS側が未設定なら従来どおり通る)
-  const [authKey, setAuthKeyState] = useState(() => localStorage.getItem("tankmix:authkey") || "");
-  const gasUrlWarnRef = useRef(null); // 送信先URLの形の警告を、入力が止まってから出すためのタイマー
-  const setAuthKey = v => {
-    setAuthKeyState(v);
-    localStorage.setItem("tankmix:authkey", v.trim());
-  };
+ // 送信先URLの形の警告を、入力が止まってから出すためのタイマー
   const [gmapKey, setGmapKeyState] = useState(() => localStorage.getItem("tankmix:gmapkey") || "");
   const [gmapKeyInput, setGmapKeyInput] = useState(() => localStorage.getItem("tankmix:gmapkey") || "");
   // ベクター地図のマップID。入っているときだけ、地図を指で回せるようになる。
@@ -2624,7 +2187,7 @@ function App() {
   // 端末のtankmix:データをすべて消去(端末譲渡・売却前などに使用)。
   // 誤タップで即実行されないよう、確認ダイアログに加えて「消去」と入力させる二段階の確認にしている
   const eraseAllData = () => {
-    if (!confirm("この端末に保存されているデータ(圃場・作業記録・APIキー・共有パスワードなど)をすべて消去します。\n送信済みの記録はスプレッドシート側に残ります。\nこの操作は取り消せません。よろしいですか？")) return;
+    if (!confirm("この端末に保存されているデータ(圃場・作業記録・APIキーなど)をすべて消去します。\n送信済みの記録はSupabaseのデータベース(とスプレッドシートの写し)に残ります。\nこの操作は取り消せません。よろしいですか？")) return;
     const input = prompt("最終確認です。よろしければ下の欄に「消去」と入力してください。");
     if (input === null) return;
     if (input.trim() !== "消去") {
@@ -2650,16 +2213,6 @@ function App() {
     const s = String(v == null ? "" : v);
     setTankCapacityLState(s);
     localStorage.setItem("tankmix:tankcap", s);
-  };
-  const setGasUrl = v => {
-    const t = v.trim();
-    setGasUrlState(v);
-    localStorage.setItem("tankmix:gasurl", t);
-    // 打っている途中の文字列は当然一致しないので、入力が止まってから判定する
-    if (gasUrlWarnRef.current) clearTimeout(gasUrlWarnRef.current);
-    gasUrlWarnRef.current = setTimeout(() => {
-      if (t && !GAS_URL_RE.test(t)) flash("⚠ Apps ScriptのURLの形ではありません。送信先を確認してください(誤ったURLだと記録が第三者のサーバーへ送られます)");
-    }, 1200);
   };
   const setRecorder = v => {
     setRecorderState(v);
@@ -3557,41 +3110,7 @@ function App() {
     addTomb("works", id);
     setWorksSave(works.filter(w => w.id !== id));
   };
-  const post = async (body, retries = 2) => {
-    if (localStorage.getItem("tankmix:backend") === "supabase") return postSb(body, retries);
-    return postGas(body, retries);
-  };
-  // GAS へ送る。送り先を Supabase にしていても、スプレッドシートへ写すときはこれを使う
-  const postGas = async (body, retries = 2) => {
-    const url = (localStorage.getItem("tankmix:gasurl") || "").trim();
-    if (!url) return null;
-    // 共有パスワードは全ての送信に乗せる。GAS側で SHARED_SECRET が未設定なら
-    // 空文字でも従来どおり通るので、設定していない人の運用は変わらない
-    const withAuth = {
-      ...body,
-      auth: (localStorage.getItem("tankmix:authkey") || "").trim()
-    };
-    for (let attempt = 0; attempt <= retries; attempt++) {
-      try {
-        const res = await fetch(url, {
-          method: "POST",
-          headers: {
-            "Content-Type": "text/plain;charset=utf-8"
-          },
-          body: JSON.stringify(withAuth)
-        });
-        const j = await res.json();
-        // パスワード違いは何度送っても同じなので、リトライせずその場で知らせる
-        if (j && j.error === "auth") {
-          flash("共有パスワードが違います。設定タブの「共有パスワード」を確認してください");
-          return j;
-        }
-        if (j) return j;
-      } catch (e) {/* リトライへ */}
-      if (attempt < retries) await new Promise(r => setTimeout(r, 800 * (attempt + 1)));
-    }
-    return null;
-  };
+  const post = (body, retries = 2) => postSb(body, retries);
   // Supabase へ送る(v9.49)。依頼と応答の形は GAS と同じにしてある(makeSbBackend)。
   // 通信できなかったときは GAS と同じく少し待って送り直す
   const sbRef = useRef(null);
@@ -3640,685 +3159,19 @@ function App() {
     }
     return null;
   };
-  // ── 台帳(防除記録)を作業シートから作り直せるかの下見(提案D) ──
-  //
-  // 「防除記録」シートの列は全部「作業」シートにもある。作業シートから
-  // 作り直せるなら、端末が record / report を別に送る必要がなくなり、
-  // 2つのシートが食い違うこともなくなる。
-  // 切り替える前に、実物で「同じものが作れるか」を見る。読むだけで書かない。
-  // シートを丸ごと2枚読むので、自動では呼ばない(このボタンからだけ)。
-  const [ledgerReport, setLedgerReport] = useState(() => load(LEDGER_CHECK_KEY, null));
-  const [ledgerPlan, setLedgerPlan] = useState(() => load(LEDGER_PLAN_KEY, null));
-  // 作り直しを実行した結果(v9.27)。下見(ledgerPlan)は実行すると捨てるので、
-  // そのままだと「消した件数」と「退避先のシート名」がどこにも残らない。
-  // 実行の直後に出る知らせも、続けて走る照合の知らせで上書きされる。
-  // 退避先の名前は、元に戻したいときに要る唯一の手がかりなので画面に残す。
-  const [ledgerDone, setLedgerDone] = useState(null);
-  const ledgerCheck = async () => {
-    if (!syncReady()) {
-      flash(notReadyMsg());
-      return;
-    }
-    flash("台帳を照合中…");
-    const j = await post({
-      type: "ledgerCheck",
-      team: teamCode.trim()
-    }, 1);
-    if (!j) {
-      flash("照合できません(電波を確認してください)");
-      return;
-    }
-    if (!j.ok) {
-      // v9.04 までのGASは、知らない種類を record として扱おうとして
-      // 「invalid payload」を返す。「unknown type」は返らない。
-      // どちらも「動いているGASが古い」を意味する(進捗の案内と揃えてある)
-      const old = j.error === "unknown type" || j.error === "invalid payload";
-      flash(old
-        ? "スプレッドシート側のスクリプトが古い版です。Code.gs を貼り直して「新バージョン」でデプロイしてください"
-        : "照合できません(" + (j.error || "不明") + ")");
-      return;
-    }
-    // 中身は設定タブに表で出す。フラッシュに詰め込むと、
-    // 5件の見本で画面が埋まって、肝心の「どの列が何件違うか」が読めない
-    j.at = new Date().toISOString();
-    save(LEDGER_CHECK_KEY, j);
-    setLedgerReport(j);
-    flash((j.differ || j.onlyWork || j.onlyLedger ? "⚠ " : "✅ ") +
-      "照合しました。結果は設定タブの「送信・共有」に出しています");
-  };
 
-  // ── 台帳を作業シートから作り直す(提案D) ──
-  //
-  // 台帳は印刷して残す元帳なので、いきなり書かない。
-  // 先に下見(dryRun)を出して、何が足りて何が直るかを見せてから実行する。
-  //
-  // purge を付けたときだけ、作業シートにもう無い行を消す(v9.27)。
-  // 台帳は転記元にする1枚なので、予定のまま凍った行や、統合で消えた圃場の
-  // 行が残っていると読み違える。消す前にGAS側が丸ごと退避シートへ複製する。
-  // 下見は常に purge を付けて呼び、「消せる件数」まで見せる。実際に消すのは
-  // 別のボタン(「余分な行も消して作り直す」)を押したときだけ。
-  const ledgerRebuild = async (dryRun, purge) => {
-    if (!syncReady()) {
-      flash(notReadyMsg());
-      return;
-    }
-    if (!dryRun) {
-      const d = ledgerPlan;
-      // 下見そのもの(dryRun)であること。実行の結果を残したまま
-      // もう一度押せると、確認に出る件数が前回の実行後の数字になる。
-      // 取ってから時間が経った下見も使わない。その間に他の端末が
-      // 作業を送っていれば、確認に出す件数が実物と合わない(v9.09)
-      const fresh = d && d.ok && d.dryRun === true && d.at &&
-        Date.now() - Date.parse(d.at) < LEDGER_PLAN_MAX_AGE_MS;
-      if (!fresh) {
-        flash(d && d.ok && !d.dryRun
-          ? "作り直したあとです。もう一度「下見」を押してから実行してください"
-          : "先に「下見」を押してください(下見から時間が経つと取り直しになります)");
-        return;
-      }
-      if (!window.confirm(
-        "「防除記録」シートを作業シートに合わせます。\n\n" +
-        "・足す行 " + d.added + " 件\n" +
-        // 足す行の中身。実施済なのか予定のままなのかで判断が変わるので、
-        // 必ず「足す行」の直下に置く(離すと別の項目の内訳に見える)
-        Object.keys(d.addedBy || {}).map(k => "　　└ " + k + " " + d.addedBy[k] + " 件\n").join("") +
-        "・直す行 " + d.updated + " 件\n" +
-        "・触らない行 " + (d.untouched + d.kept) + " 件\n" +
-        (purge
-          ? "・消す行 " + (d.purgeable || 0) + " 件(作業シートにもう無い行)\n\n" +
-            "消す前に「防除記録」を丸ごと " + (d.backupName || "防除記録_旧_…") + " へ退避します。\n" +
-            "他のチームの行と、チーム欄が空の古い行は消しません。\n"
-          : "\n行は消しません。") +
-        "受信日時は書き換えません。\n" +
-        "元に戻す機能はありません。スプレッドシートの版履歴から戻せます。\n\n" +
-        "実行しますか？")) return;
-    }
-    flash(dryRun ? "下見しています…" : "台帳を作り直しています…");
-    const j = await post({
-      type: "ledgerRebuild",
-      team: teamCode.trim(),
-      dryRun: !!dryRun,
-      purge: !!purge
-    }, 1);
-    if (!j) {
-      flash("実行できません(電波を確認してください)");
-      return;
-    }
-    if (!j.ok) {
-      const old = j.error === "unknown type" || j.error === "invalid payload";
-      // 退避に失敗したときはGAS側が1行も触らずに戻している。
-      // 「失敗した＝途中まで消えたかもしれない」と読ませない書き方にする
-      flash(j.error === "backup"
-        ? "退避シートを作れなかったので中止しました。台帳は1行も変わっていません。シートの数や権限を確認してください"
-        : old
-        ? "スプレッドシート側のスクリプトが古い版です。Code.gs を貼り直して「新バージョン」でデプロイしてください"
-        : "実行できません(" + (j.error || "不明") + ")");
-      return;
-    }
-    j.at = new Date().toISOString();
-    // 実行したら下見は捨てる。残すとボタンが出続け、古い件数のまま
-    // もう一度押せてしまう
-    if (dryRun) {
-      save(LEDGER_PLAN_KEY, j);
-      setLedgerPlan(j);
-      setLedgerDone(null);
-    } else {
-      localStorage.removeItem(LEDGER_PLAN_KEY);
-      setLedgerPlan(null);
-      setLedgerDone(j);
-    }
-    flash((dryRun ? "下見しました: " : "✅ 作り直しました: ") +
-      "足す " + j.added + " 件 / 直す " + j.updated + " 件 / 触らない " +
-      (j.untouched + j.kept) + " 件" +
-      (dryRun
-        ? (j.purgeable ? " / 消せる " + j.purgeable + " 件" : "")
-        : (j.purged ? " / 消した " + j.purged + " 件(退避先 " + j.backupName + ")" : "")));
-    if (!dryRun) ledgerCheck();
-  };
 
-  // ── スプレッドシート(GAS)の記録を Supabase へ取り込む(v9.50・移行の段階3) ──
-  // GAS から全件を受け取り、そのまま Supabase へ送る。Supabase に既にある行は
-  // 上書きしない(他の端末が Supabase で直した内容のほうが新しいため。衝突として数えるだけ)。
-  // 何度押しても同じ結果になる。2回目以降は、前回取り込んだ行は送らない
-  // ── 並行運用(v9.52・移行の段階4) ──
-  // 送り先は GAS のまま、スプレッドシートの変更を Supabase にも写す。
-  // 受信(pullSharedSync)が成功するたびに、最大で3分に1回、裏で写す。
-  // スプレッドシートが正本なので、Supabase 側は上書きする(runMirror)
-  const [mirrorOn, setMirrorOnState] = useState(() => localStorage.getItem("tankmix:mirror") === "on");
-  const [mirrorLog, setMirrorLog] = useState(() => load("tankmix:mirrorlog", null));
-  const [mirrorReport, setMirrorReport] = useState(null);
-  const mirrorBusyRef = useRef(false);
-  const mirrorAtRef = useRef(0);
-  const setMirrorOn = v => {
-    setMirrorOnState(!!v);
-    localStorage.setItem("tankmix:mirror", v ? "on" : "off");
-    if (v) {
-      mirrorAtRef.current = 0;
-      runMirrorNow({
-        quiet: false
-      });
-    }
-  };
-  const mirrorReady = () => localStorage.getItem("tankmix:backend") !== "supabase" && localStorage.getItem("tankmix:mirror") === "on" && !!(localStorage.getItem("tankmix:gasurl") || "").trim() && !!teamCode.trim() && shareOn;
-  const runMirrorNow = async opt => {
-    const quiet = opt && opt.quiet;
-    if (!mirrorReady() || mirrorBusyRef.current) return null;
-    mirrorBusyRef.current = true;
-    mirrorAtRef.current = Date.now();
-    try {
-      if (!quiet) flash(opt && opt.full ? "Supabaseをスプレッドシートに合わせています…" : "Supabaseへ写しています…");
-      const r = await runMirror({
-        sb: getSb(),
-        store: localStorage,
-        team: teamCode.trim(),
-        by: recorder,
-        deviceId,
-        full: !!(opt && opt.full),
-        gasPull: since => post({
-          type: "pull",
-          team: teamCode.trim(),
-          since
-        }, 1)
-      });
-      const n = r.sent ? r.sent.fields + r.sent.works + r.sent.chems : 0;
-      const log = {
-        at: new Date().toISOString(),
-        ok: r.ok,
-        n,
-        error: r.error || ""
-      };
-      setMirrorLog(log);
-      save("tankmix:mirrorlog", log);
-      if (!quiet) flash(r.ok ? "✅ Supabaseへ写しました(" + n + "件)" : "Supabaseへ写せませんでした:" + r.error);
-      return r;
-    } finally {
-      mirrorBusyRef.current = false;
-    }
-  };
-  // GAS と Supabase の中身を比べる。読むだけで書かない
-  const compareMirror = async () => {
-    const team = teamCode.trim();
-    if (!team) {
-      flash("チームコードを設定してください");
-      return;
-    }
-    if (!(localStorage.getItem("tankmix:gasurl") || "").trim()) {
-      flash("送信先URLが未設定です");
-      return;
-    }
-    flash("スプレッドシートとSupabaseを読んでいます…");
-    const d = await getSb().call({
-      type: "dump",
-      team,
-      by: recorder,
-      deviceId
-    });
-    if (!d || !d.ok) {
-      flash("Supabaseを読めませんでした" + (d && d.error ? "(" + d.error + ")" : ""));
-      return;
-    }
-    const j = await post({
-      type: "pull",
-      team,
-      since: ""
-    }, 1);
-    if (!j || !j.ok) {
-      flash("スプレッドシートを読めませんでした" + (j && j.error ? "(" + j.error + ")" : ""));
-      return;
-    }
-    const diff = mirrorDiff(gasPullToSbItems(j), d.rows);
-    const sum = {};
-    let bad = 0;
-    SB_MIRROR_KINDS.forEach(k => {
-      const r = diff[k];
-      sum[k] = {
-        gas: r.gas,
-        sb: r.sb,
-        missing: r.missing.length,
-        differ: r.differ.length,
-        gone: r.gone.length,
-        extra: r.extra.length
-      };
-      bad += r.todo.length;
-    });
-    setMirrorReport({
-      at: new Date().toTimeString().slice(0, 5),
-      sum,
-      bad
-    });
-    flash(bad ? "食い違いが " + bad + " 件あります" : "✅ スプレッドシートとSupabaseは一致しています");
-  };
-  // ── 切り替えたあとのスプレッドシートへの写し(v9.53・移行の段階5) ──
-  const [sheetOn, setSheetOnState] = useState(() => localStorage.getItem("tankmix:sheetmirror") === "on");
-  const [sheetLog, setSheetLog] = useState(() => load("tankmix:sheetlog", null));
-  const sheetBusyRef = useRef(false);
-  const sheetAtRef = useRef(0);
-  const sheetReady = () => localStorage.getItem("tankmix:backend") === "supabase" && localStorage.getItem("tankmix:sheetmirror") === "on" && !!(localStorage.getItem("tankmix:gasurl") || "").trim() && !!teamCode.trim() && shareOn;
-  const runSheetNow = async opt => {
-    const quiet = opt && opt.quiet;
-    if (!sheetReady() || sheetBusyRef.current) return null;
-    sheetBusyRef.current = true;
-    sheetAtRef.current = Date.now();
-    try {
-      if (!quiet) flash("スプレッドシートへ写しています…");
-      const r = await runSheetMirror({
-        sb: getSb(),
-        store: localStorage,
-        team: teamCode.trim(),
-        by: recorder,
-        deviceId,
-        gasPush: (type, items) => postGas({
-          type,
-          team: teamCode.trim(),
-          items
-        }, 1)
-      });
-      const n = r.sent ? r.sent.fields + r.sent.works + r.sent.chems : 0;
-      const log = {
-        at: new Date().toISOString(),
-        ok: r.ok,
-        n,
-        error: r.error || ""
-      };
-      setSheetLog(log);
-      save("tankmix:sheetlog", log);
-      if (!quiet) flash(r.ok ? "✅ スプレッドシートへ写しました(" + n + "件)" : "スプレッドシートへ写せませんでした:" + r.error);
-      return r;
-    } finally {
-      sheetBusyRef.current = false;
-    }
-  };
-  // オンにした時点の Supabase を起点にする。それより前の変更は写さない
-  const setSheetOn = async v => {
-    if (!v) {
-      setSheetOnState(false);
-      localStorage.setItem("tankmix:sheetmirror", "off");
-      return;
-    }
-    if (!(localStorage.getItem("tankmix:gasurl") || "").trim()) {
-      flash("GASの送信先URLがありません。「スプレッドシート(GAS)」の欄に入れてください");
-      return;
-    }
-    const team = teamCode.trim();
-    if (!team) {
-      flash("チームコードを設定してください");
-      return;
-    }
-    flash("Supabaseの今の中身を確かめています…");
-    const d = await getSb().call({
-      type: "dump",
-      team,
-      by: recorder,
-      deviceId
-    });
-    if (!d || !d.ok) {
-      flash("Supabaseを読めませんでした" + (d && d.error ? "(" + d.error + ")" : ""));
-      return;
-    }
-    flash("スプレッドシートに無い記録を送っています…");
-    const bf = await runSheetBackfill({
-      sbRows: d.rows,
-      gasPull: since => postGas({
-        type: "pull",
-        team,
-        since
-      }, 1),
-      gasPush: (type, items) => postGas({
-        type,
-        team,
-        items
-      }, 1)
-    });
-    if (!bf.ok) {
-      flash("スプレッドシートへ送れませんでした:" + bf.error + "(写しはオフのままです)");
-      return;
-    }
-    let max = 0;
-    SB_MIRROR_KINDS.forEach(k => (d.rows[k] || []).forEach(r => {
-      if ((Number(r.rev) || 0) > max) max = Number(r.rev) || 0;
-    }));
-    sheetMirrorSeed(localStorage, team, max, d.rows);
-    setSheetOnState(true);
-    localStorage.setItem("tankmix:sheetmirror", "on");
-    const bn = bf.sent.fields + bf.sent.works + bf.sent.chems;
-    flash("✅ これからの変更をスプレッドシートにも写します" + (bn ? "(足りなかった" + bn + "件を送りました)" : ""));
-  };
-  // 受信・送信のついでに写す(裏で。待たない)。送り先によって向きが変わる
-  const autoMirror = () => {
-    if (localStorage.getItem("tankmix:backend") === "supabase") {
-      if (Date.now() - sheetAtRef.current < 60000) return;
-      runSheetNow({
-        quiet: true
-      });
-      return;
-    }
-    if (Date.now() - mirrorAtRef.current < 180000) return;
-    runMirrorNow({
-      quiet: true
-    });
-  };
-  // ── Supabase への切り替え(v9.53・移行の段階5) ──
-  // GAS を使っていた端末を、揃えてから Supabase に切り替える。
-  //   1. 圃場・薬剤のまだ送っていない分を GAS へ送り、GAS の最新を受け取る
-  //   2. スプレッドシートの中身を全部 Supabase に写す(違う行だけ。runMirror の全部見直し)
-  //   3. Supabase の今の中身を「この端末が知っている状態」として覚える(baseline)
-  //      作業のまだ送っていない予定・実績は、切り替えたあとに Supabase へ送れば重ならない
-  //   4. スプレッドシートに無い行・スプレッドシートのほうが古い行を送り、写しを今の Supabase から始める(v9.54)
-  //   5. 送り先を Supabase にして受信する
-  // どこかで止まったら、送り先は GAS のまま(何も切り替わらない)
-  const switchToSupabase = async () => {
-    const team = teamCode.trim();
-    if (!shareOn) {
-      flash("共有がオフです。画面右上の「共有オフ」を押してオンにしてください");
-      return;
-    }
-    if (!team || !gasUrl.trim()) {
-      flash("送信先URLとチームコードを設定してください");
-      return;
-    }
-    if (!confirm("この端末の送り先を Supabase に切り替えます。\n\n・スプレッドシートの記録を Supabase に揃えてから切り替えます(1〜2分かかることがあります)\n・切り替えたあとも、変更はスプレッドシートにも写します(設定でオフにできます)\n・まだ共有していない予定・送っていない実績は、そのまま残ります。切り替えたあとに送ってください\n\nよろしいですか？")) return;
-    if (pushingRef.current || mirrorBusyRef.current) {
-      flash("送信中です。終わってからもう一度押してください");
-      return;
-    }
-    setSyncing(true);
-    mirrorBusyRef.current = true;
-    try {
-      flash("1/5 スプレッドシートと同期しています…");
-      const okF = await pushFieldsSync({
-        quiet: true
-      });
-      const okC = await pushChemsSync({
-        quiet: true
-      });
-      const okP = await pullSharedSync({
-        quiet: true,
-        noMirror: true
-      });
-      if (!okF || !okC || !okP) {
-        flash("スプレッドシートと同期できませんでした。電波を確認して、もう一度押してください(送り先はGASのままです)");
-        return;
-      }
-      flash("2/5 Supabaseをスプレッドシートに揃えています…");
-      const sb = getSb();
-      const m = await runMirror({
-        sb,
-        store: localStorage,
-        team,
-        by: recorder,
-        deviceId,
-        full: true,
-        gasPull: since => postGas({
-          type: "pull",
-          team,
-          since
-        }, 1)
-      });
-      if (!m.ok) {
-        flash("Supabaseを揃えられませんでした:" + m.error + "(送り先はGASのままです)");
-        return;
-      }
-      flash("3/5 Supabaseの中身を確かめています…");
-      const b = await sb.call({
-        type: "baseline",
-        team,
-        by: recorder,
-        deviceId
-      });
-      if (!b || !b.ok) {
-        flash("Supabaseを読めませんでした" + (b && b.error ? "(" + b.error + ")" : "") + "(送り先はGASのままです)");
-        return;
-      }
-      flash("4/5 スプレッドシートに無い記録を送っています…");
-      const bf = await runSheetBackfill({
-        sbRows: b.rows,
-        gasPull: since => postGas({
-          type: "pull",
-          team,
-          since
-        }, 1),
-        gasPush: (type, items) => postGas({
-          type,
-          team,
-          items
-        }, 1)
-      });
-      if (!bf.ok) {
-        flash("スプレッドシートへ送れませんでした:" + bf.error + "(送り先はGASのままです)");
-        return;
-      }
-      sheetMirrorSeed(localStorage, team, b.cursor, b.rows);
-      localStorage.setItem("tankmix:sheetmirror", "on");
-      setSheetOnState(true);
-      localStorage.setItem("tankmix:mirror", "off");
-      setMirrorOnState(false);
-      setBackend("supabase");
-      flash("5/5 Supabaseから受信しています…");
-    } finally {
-      mirrorBusyRef.current = false;
-      setSyncing(false);
-    }
-    if (localStorage.getItem("tankmix:backend") !== "supabase") return;
-    autoPullAtRef.current = 0;
-    await pullSharedSync({
-      quiet: true
-    });
-    flash("✅ Supabaseに切り替えました。変更はスプレッドシートにも写します");
-  };
-  const importFromGas = async () => {
-    const url = (localStorage.getItem("tankmix:gasurl") || "").trim();
-    const team = teamCode.trim();
-    if (!url) {
-      flash("GASの送信先URLがありません。「スプレッドシート(GAS)」の欄に入れてから押してください");
-      return;
-    }
-    if (!team) {
-      flash("チームコードを設定してください");
-      return;
-    }
-    if (pushingRef.current) return;
-    pushingRef.current = true;
-    setSyncing(true);
-    try {
-      flash("スプレッドシートから読み込み中…");
-      let j = null;
-      try {
-        const res = await fetch(url, {
-          method: "POST",
-          headers: {
-            "Content-Type": "text/plain;charset=utf-8"
-          },
-          body: JSON.stringify({
-            type: "pull",
-            team,
-            since: "",
-            auth: (localStorage.getItem("tankmix:authkey") || "").trim()
-          })
-        });
-        j = await res.json();
-      } catch (e) {/* 下でまとめて知らせる */}
-      if (!j || !j.ok) {
-        flash(j && j.error === "auth" ? "共有パスワードが違います。「GAS(従来)」を選んで確かめてください" : "スプレッドシートを読み込めませんでした" + (j && j.error ? "(" + j.error + ")" : "。電波とGASのURLを確認してください"));
-        return;
-      }
-      const it = gasPullToSbItems(j);
-      if (!it.fields.length && !it.works.length && !it.chems.length) {
-        flash("チーム「" + team + "」の記録がスプレッドシートにありません。チームコードを確認してください");
-        return;
-      }
-      if (!confirm("スプレッドシートのチーム「" + team + "」から\n圃場 " + it.fields.length + " 件・作業 " + it.works.length + " 件・薬剤 " + it.chems.length + " 件\nをSupabaseへ取り込みます(削除済みの印も含みます)。\n\nSupabaseに既にある行は上書きしません。スプレッドシートは書き換えません。よろしいですか？")) return;
-      const sb = getSb();
-      const sum = {
-        added: 0,
-        kept: 0,
-        same: 0
-      };
-      const kinds = [["pushFields", it.fields, "圃場"], ["pushChems", it.chems, "薬剤"], ["pushWorks", it.works, "作業"]];
-      for (const [type, items, label] of kinds) {
-        for (let i = 0; i < items.length; i += SYNC_CHUNK) {
-          const part = items.slice(i, i + SYNC_CHUNK);
-          flash(label + "を取り込み中… " + Math.min(i + part.length, items.length) + "/" + items.length);
-          const r = await sb.call({
-            type,
-            team,
-            by: recorder,
-            deviceId,
-            items: part
-          });
-          if (!r || !r.ok) {
-            flash(label + "の取り込みが途中で止まりました" + (r && r.error ? "(" + r.error + ")" : "(電波を確認してください)") + "。もう一度押せば続きから入ります");
-            return;
-          }
-          sum.kept += r.conflicts || 0;
-          sum.same += r.same || 0;
-          sum.added += part.length - (r.conflicts || 0) - (r.same || 0);
-        }
-      }
-      flash("✅ 取り込みました(新しく入れた " + sum.added + " 件" + (sum.kept ? "・Supabaseに既にあったので残した " + sum.kept + " 件" : "") + (sum.same ? "・取り込み済み " + sum.same + " 件" : "") + ")");
-    } finally {
-      pushingRef.current = false;
-      setSyncing(false);
-    }
-  };
   const testConnection = async () => {
-    if (backend === "supabase") {
-      if (!teamCode.trim()) {
-        flash("チームコードを設定してください");
-        return;
-      }
-      flash("接続を確認中…");
-      const j = await post({
-        type: "ping",
-        team: teamCode.trim()
-      }, 0);
-      flash(!j ? "❌ Supabaseに接続できません。電波を確認してください" : j.ok ? "✅ 接続OK(Supabase・チーム「" + teamCode.trim() + "」に参加済み)" : "❌ " + j.error);
+    if (!teamCode.trim()) {
+      flash("チームコードを設定してください");
       return;
     }
-    const url = gasUrl.trim();
-    if (!url) {
-      flash("URLを入力してください");
-      return;
-    }
-    // つながったかどうかとは別に、送信先がGASのURLの形かどうかも伝える。
-    // 形が違えばGoogle以外のサーバーへ記録を送っている可能性がある
-    const urlWarn = GAS_URL_RE.test(url) ? "" : "／⚠ Apps ScriptのURLの形ではありません。送信先を確認してください";
     flash("接続を確認中…");
-    try {
-      const res = await fetch(url);
-      const j = await res.json();
-      // GASのdoGetが返す secured で、共有パスワードが設定済みかどうかが分かる。
-      // 未設定だとURLを知っている人は誰でも書き込めてしまうので、そこまで伝える
-      // doGet の features に、そのGASが対応している種類が入っている。
-      // Code.gs を貼り替えただけでデプロイし直していないと、ウェブアプリは
-      // 古い版を返し続ける(貼った内容は反映されない)。ここで見分けられるようにする。
-      const feats = j && Array.isArray(j.features) ? j.features : [];
-      // 目安にする印は、その時点で一番新しい機能の名前。
-      // v9.15 で台帳(防除記録)への書き込みを pushWorks 側(ledgerFromWorks)に
-      // 一本化し、端末からの別送り(record/report/unreport)を無くした。
-      // これが無いGASにつなぐと、台帳が誰からも書かれずに黙って止まる
-      // (端末側にはエラーが出ない)ので、ここで気づけるようにする。
-      const oldGas = j && j.ok && feats.indexOf("ledgerFromWorks") < 0;
-      if (oldGas) flash("⚠ つながりましたが、動いているのは古い版のスクリプトです。Apps Scriptで「デプロイ」→「デプロイを管理」→ 鉛筆 → バージョン「新バージョン」で更新してください" + urlWarn);else if (j && j.ok && j.secured === false) flash("✅ 接続OK(ただし共有パスワード未設定：URLを知る人は誰でも記録を書き込めます)" + urlWarn);else flash((j && j.ok ? "✅ 接続OK！" : "応答が不正です。URLを確認してください") + urlWarn);
-    } catch {
-      flash("❌ 接続できません。URLとデプロイ設定を確認してください");
-    }
-  };
-  const cloudSave = async () => {
-    // 丸ごと保存・読込はスプレッドシートの1セルを使う GAS だけの仕組み
-    if (backend === "supabase") {
-      flash("Supabaseでは使いません。共有は「今すぐ同期する」で行います");
-      return;
-    }
-    if (!shareOn) {
-      flash(notReadyMsg());
-      return;
-    }
-    if (!teamCode.trim()) {
-      flash("チームコードを設定してください");
-      return;
-    }
-    const url = (localStorage.getItem("tankmix:gasurl") || "").trim();
-    if (!url) {
-      flash("先に送信先URLを設定してください");
-      return;
-    }
-    if (!confirm("この端末のデータ(圃場・薬剤・作業リスト)を共有データとして保存します。\n既存の共有データは上書きされます。よろしいですか？")) return;
-    setSyncing(true);
-    // 以前のバージョンで登録した圃場は座標が倍精度のまま入っている。
-    // 送る前に丸めないと、過去に囲んだ圃場だけで上限に達し続ける。
-    // 端末に保存されている元データには手を触れない(勝手に書き換えない)。
-    const payload = JSON.stringify({
-      fields: fields.map(compactField),
-      works,
-      chemMaster,
-      presets,
-      // コース機能は廃止したが、旧データを共有の往復で消さないようそのまま乗せる
-      routes: load("tankmix:routes", []),
-      crops,
-      savedAt: new Date().toISOString(),
-      by: recorder
-    });
     const j = await post({
-      type: "cloudSave",
-      team: teamCode.trim(),
-      payload
-    }, 2);
-    setSyncing(false);
-    if (j && j.error === "auth") {/* post() が案内済み */} else if (j && j.ok) flash("☁ 共有データを保存しました(" + fields.length + "圃場)");else if (j && j.error) {
-      // 「大きすぎます」はGASの版とは関係がない。更新を促すと的外れな案内になり、
-      // 実際に何度もGASを貼り直しても直らない。今の文字数と上限を出して原因を示す。
-      if (String(j.error).indexOf("大きすぎ") >= 0) {
-        flash("保存失敗:共有データが大きすぎます(" + payload.length.toLocaleString() + "文字／上限45,000文字)。圃場の数を減らすか、頂点の少ない形で囲み直してください");
-      } else {
-        flash("保存失敗:" + j.error + "。GASを最新版に更新してください");
-      }
-    } else flash("保存に失敗しました。URLとGASの更新・デプロイを確認してください");
-  };
-  const cloudLoad = async () => {
-    // 丸ごと保存・読込はスプレッドシートの1セルを使う GAS だけの仕組み
-    if (backend === "supabase") {
-      flash("Supabaseでは使いません。共有は「今すぐ同期する」で行います");
-      return;
-    }
-    if (!shareOn) {
-      flash(notReadyMsg());
-      return;
-    }
-    if (!teamCode.trim()) {
-      flash("チームコードを設定してください");
-      return;
-    }
-    if (!confirm("共有データをこの端末に読み込みます。\nこの端末の圃場・薬剤・作業リストは置き換えられます。よろしいですか？")) return;
-    setSyncing(true);
-    const j = await post({
-      type: "cloudLoad",
+      type: "ping",
       team: teamCode.trim()
-    }, 1);
-    setSyncing(false);
-    if (j && j.ok && j.payload) {
-      try {
-        const data = JSON.parse(j.payload);
-        // 受け取った中身は配列である前提のコードが多い。壊れた形のまま入れると
-        // 以後アプリ全体が落ちるので、配列になっているものだけ差し替える
-        const arr = v => Array.isArray(v);
-        // 受け取った内容をそのまま入れる。ここで updatedAt を打ち直すと、
-        // 他の人が入れた変更を自分の編集として主張することになる
-        if (arr(data.fields)) setFieldsRaw(data.fields);
-        if (arr(data.works)) setWorksRaw(data.works);
-        if (arr(data.chemMaster)) setChemMasterSave(data.chemMaster);
-        if (arr(data.presets)) setPresetsSave(data.presets);
-        if (arr(data.routes)) save("tankmix:routes", data.routes);
-        if (arr(data.crops)) setCropsSave(data.crops);
-        flash("☁ 読み込みました(" + (data.by || "?") + " が " + (data.savedAt || "").slice(0, 16).replace("T", " ") + " に保存)");
-      } catch {
-        flash("データの解釈に失敗しました");
-      }
-    } else if (j && j.ok) {
-      flash("このチームコードの共有データはまだありません");
-    } else if (!(j && j.error === "auth")) {
-      // パスワード違いは post() が案内済み
-      flash("読み込みに失敗しました");
-    }
+    }, 0);
+    flash(!j ? "❌ Supabaseに接続できません。電波を確認してください" : j.ok ? "✅ 接続OK(Supabase・チーム「" + teamCode.trim() + "」に参加済み)" : "❌ " + j.error);
   };
   // ══════════ 進捗共有(レコード単位) ══════════
   // 従来の cloudSave / cloudLoad は「1チーム=1セルを丸ごと置き換える」方式で、
@@ -4334,13 +3187,11 @@ function App() {
 
   const syncReady = () => {
     if (!shareOn) return false; // 共有オフ。送りも受け取りもしない
-    if (localStorage.getItem("tankmix:backend") === "supabase") return !!teamCode.trim();
-    const url = (localStorage.getItem("tankmix:gasurl") || "").trim();
-    return !!url && !!teamCode.trim();
+    return !!teamCode.trim();
   };
   // 共有できない理由は2つあり、直し方が違う。まとめて同じ文言を出すと
   // 「URLもチームも入っているのに送れない」の原因が分からなくなる。
-  const notReadyMsg = () => shareOn ? backend === "supabase" ? "チームコードを設定してください" : "送信先URLとチームコードを設定してください" : "共有がオフです。画面右上の「共有オフ」を押してオンにしてください";
+  const notReadyMsg = () => shareOn ? "チームコードを設定してください" : "共有がオフです。画面右上の「共有オフ」を押してオンにしてください";
   const fieldToItem = f => {
     const c = compactField(f);
     return {
@@ -4527,17 +3378,6 @@ function App() {
         if (!quiet && r.error !== "auth") flash(failMsg + (r.error ? "(" + r.error + ")" : ""));
         return false;
       }
-      // v9.17: 台帳(防除記録)を書くのはGAS側のledgerSyncWorks_(v9.13〜)。
-      // Code.gsを貼り替えていない古いGASは作業シートしか書かず、それでも
-      // ok:trueを返すので、送信は成功したように見えて台帳だけ静かに
-      // 更新されなくなる(気づく手段は接続テストのledgerFromWorks判定しか
-      // 無く、毎回押す人はいない)。応答にledgerAddedが無ければ古いGASと
-      // 判定し、警告だけ出す。送信は止めない・synced化も変えない(挙動は
-      // 変えない)。警告はセッション中1回だけに絞る(oldGasLedgerWarnedRef)
-      if (r.res && !("ledgerAdded" in r.res) && !oldGasLedgerWarnedRef.current) {
-        oldGasLedgerWarnedRef.current = true;
-        flash("スプレッドシート側のスクリプト(Code.gs)が古く、防除記録(台帳)が更新されていません。作業の記録自体は「作業」シートに保存されているので失われていません。Code.gsを最新にしてから、設定タブの「台帳の作り直し」で揃え直してください。");
-      }
       // 送れたものだけ pushedAt を進める。送信中に編集された行は updatedAt が
       // 先へ進んでいるので、次回もう一度送られる
       //
@@ -4562,12 +3402,6 @@ function App() {
       t.works = t.works.filter(x => !sentIds.has(String(x.id)));
       save(TOMB_KEY, t);
       if (!quiet) flash(doneMsg + "(" + items.length + "件)");
-      // 切り替えた端末は、送った予定・実績をスプレッドシートにも写す。
-      // 送った直後は Supabase の受信で数十秒遅れて見えることがあるので、少し待つ
-      setTimeout(() => {
-        sheetAtRef.current = 0;
-        autoMirror();
-      }, 5000);
       return true;
     } finally {
       pushingRef.current = false;
@@ -4734,8 +3568,6 @@ function App() {
       if (!quiet && !(j && j.error === "auth")) flash("受信に失敗しました" + (j && j.error ? "(" + j.error + ")" : ""));
       return false;
     }
-    // 並行運用中は、受信できたついでにもう一方へも写す(裏で。待たない)
-    if (!(opt && opt.noMirror)) autoMirror();
     const cur = load("tankmix:fields", []);
     const byId = new Map(cur.map(f => [String(f.id), f]));
     let added = 0,
@@ -4882,7 +3714,7 @@ function App() {
       quiet: true
     });
     setSyncing(false);
-    if (okPush && okChem && okPull) flash("☁ 圃場と薬剤を同期しました");else flash("同期に失敗しました。電波とGASの版数を確認してください");
+    if (okPush && okChem && okPull) flash("☁ 圃場と薬剤を同期しました");else flash("同期に失敗しました。電波を確認してください");
   };
 
   // ── 別のチームの防除記録を読む(v9.51) ──
@@ -4896,17 +3728,9 @@ function App() {
     if (!shareOn) return {
       error: "共有がオフです。画面右上の「共有オフ」を押してオンにしてください"
     };
-    const isSb = localStorage.getItem("tankmix:backend") === "supabase";
-    if (!isSb && !gasUrl.trim()) return {
-      error: "送信先URLが未設定です(設定タブ「送信・共有」)"
-    };
-    const j = await post(isSb ? {
+    const j = await post({
       type: "teamWorks",
       team: t
-    } : {
-      type: "pull",
-      team: t,
-      since: ""
     }, 1);
     if (!j) return {
       error: "通信できませんでした。電波を確認してください"
@@ -4958,9 +3782,8 @@ function App() {
     };
   }, []);
   const importChemDb = async () => {
-    const isSb = backend === "supabase";
-    if (isSb ? !teamCode.trim() : !gasUrl.trim()) {
-      flash(isSb ? "先に「送信・共有」でチームコードを設定してください" : "先に「送信・共有設定」で送信先URLを設定してください");
+    if (!teamCode.trim()) {
+      flash("先に「共有とチーム」でチームコードを設定してください");
       return;
     }
     if (chemDbBusy) return; // 二重押し防止(ボタン側でも disabled にしている)
@@ -4980,13 +3803,13 @@ function App() {
         }, 2);
         if (!j) throw new Error("送信先につながりません");
         if (j.error === "auth") return; // 案内は post() が出している
-        if (!j.ok) throw new Error(j.error === "chemdb not found" ? isSb ? "Supabaseの Storage「chemdb」に chemdb.json がありません。管理画面から上げてください" : "Googleドライブに chemdb.json が見つかりません。スクリプトプロパティ CHEMDB_FILE_ID を確認してください" : j.error || "取得に失敗しました");
+        if (!j.ok) throw new Error(j.error === "chemdb not found" ? "Supabaseの Storage「chemdb」に chemdb.json がありません。管理画面から上げてください" : j.error || "取得に失敗しました");
         total = Math.max(1, Number(j.total) || 1);
         text += String(j.chunk || "");
         part++;
         setChemDbProgress(part + "/" + total + " パート");
         // 万一 total が壊れた値で返っても、無限に取りに行かないようにする
-        if (part > 100) throw new Error("パート数が多すぎます。GASを最新のCode.gsに更新してください");
+        if (part > 100) throw new Error("パート数が多すぎます。chemdb.json を確認してください");
       }
       // 全部そろってから解釈する。途中まで保存すると、次回「取り込み済み」の顔をして
       // 中身が欠けたデータで検索することになる
@@ -5359,7 +4182,7 @@ function App() {
     pushResults,
     syncing,
     exportCSV,
-    gasUrl: sendTarget,
+    gasUrl: SB_URL,
     presets,
     lastMix,
     chemMaster,
@@ -5446,22 +4269,6 @@ function App() {
     setVolUnitKey,
     tankCapacityL,
     setTankCapacityL,
-    gasUrl,
-    setGasUrl,
-    backend,
-    setBackend,
-    importFromGas,
-    switchToSupabase,
-    sheetOn,
-    setSheetOn,
-    sheetLog,
-    runSheetNow,
-    mirrorOn,
-    setMirrorOn,
-    mirrorLog,
-    mirrorReport,
-    runMirrorNow,
-    compareMirror,
     recorder,
     setRecorder,
     teamCode,
@@ -5471,16 +4278,7 @@ function App() {
     setShareOn,
     pullSec,
     setPullSec,
-    authKey,
-    setAuthKey,
     testConnection,
-    ledgerCheck,
-    ledgerReport,
-    ledgerRebuild,
-    ledgerPlan,
-    ledgerDone,
-    cloudSave,
-    cloudLoad,
     syncShared,
     pushPlan,
     pushResults,
@@ -6890,7 +5688,7 @@ function WorkTab(p) {
     }
   }, p.syncing ? "送信中…" : !p.gasUrl ? "☁ 送信先が未設定です" : resultPending === 0 ? "☁ 送信する実績はありません" : "☁ 実績を送信(未送信 " + resultPending + "件)"), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "散布し終えた圃場の実績を送ります。これを受けたスプレッドシート側が「作業」と「防除記録」(台帳)の両方に書きます。予定の共有は「本日の作業圃場登録」の中のボタンから。電波のある場所で押してください。送信済みは二重登録されません。")), /*#__PURE__*/React.createElement("section", {
+  }, "散布し終えた圃場の実績を送ります。Supabaseのデータベースに保存され、スプレッドシートの「作業」と「防除記録」(台帳)にも1時間ごとに写ります。予定の共有は「本日の作業圃場登録」の中のボタンから。電波のある場所で押してください。送信済みは二重登録されません。")), /*#__PURE__*/React.createElement("section", {
     style: S.card,
     id: "print-area"
   }, /*#__PURE__*/React.createElement("div", {
@@ -11338,93 +10136,7 @@ function collapsibleHead(title, isOpen, onClick) {
     "aria-hidden": true
   }, "▾"));
 }
-// ── 進捗地図の照合の結果を出す(v9.03・提案A の下ごしらえ) ──
-//
-// 進捗地図は同じ間隔で pull と progress の両方を呼んでいる。pull で来る作業に
-// progress が返すものが全部入っているなら progress は要らない。
-// その「はず」を実データで確かめるための表示で、地図の見た目には関係しない。
-// 何日か使って「差分 0 回」のままなら、progress を外してよい。
-// 外したら、この表示ごと消すこと。
-// ── 台帳の作り直しの下見を出す(v9.07) ──
-//
-// 元帳を書き換えるので、何が起きるかを先に見せる。
-function ledgerPlanBlock(j) {
-  if (!j || !j.ok) return null;
-  return /*#__PURE__*/React.createElement("div", {
-    style: { ...S.note, background: "#FFF8E7", borderRadius: 6, padding: 10, marginTop: 8 }
-  },
-    /*#__PURE__*/React.createElement("div", { style: { fontWeight: 700 } },
-      j.dryRun ? "下見の結果(まだ書いていません)" : "作り直しました"),
-    /*#__PURE__*/React.createElement("div", null,
-      "足す " + j.added + " 件 / 直す " + j.updated + " 件 / そのまま " + j.untouched +
-      " 件 / 台帳にしか無い " + j.kept + " 件"),
-    // 台帳にしか無い行のうち、消せるのはチーム一致のものだけ(v9.27)。
-    // 「台帳にしか無い」との差が、他チームとチーム欄が空の古い行にあたる
-    j.dryRun && j.purgeable ? /*#__PURE__*/React.createElement("div", {
-      style: { marginTop: 6, fontWeight: 700, color: "#9A3B26" }
-    }, "うち消せる " + j.purgeable + " 件(このチームの行だけ。他チームとチーム欄が空の行は消しません)") : null,
-    !j.dryRun && j.purged ? /*#__PURE__*/React.createElement("div", {
-      style: { marginTop: 6, fontWeight: 700 }
-    }, "消した " + j.purged + " 件 ／ 退避先 " + j.backupName) : null,
-    Object.keys(j.addedBy || {}).length ? /*#__PURE__*/React.createElement("div", { style: { marginTop: 6 } },
-      /*#__PURE__*/React.createElement("div", { style: { fontWeight: 700 } }, "足す行の内訳"),
-      /*#__PURE__*/React.createElement("table", { style: { fontSize: 12, borderCollapse: "collapse" } },
-        /*#__PURE__*/React.createElement("tbody", null,
-          Object.keys(j.addedBy).sort((a, b) => j.addedBy[b] - j.addedBy[a]).map(k =>
-            /*#__PURE__*/React.createElement("tr", { key: k },
-              /*#__PURE__*/React.createElement("td", { style: { padding: "2px 8px 2px 0" } }, k),
-              /*#__PURE__*/React.createElement("td", { style: { padding: "2px 0", textAlign: "right", fontWeight: 700 } }, j.addedBy[k] + " 件")))))) : null,
-    (j.cols || []).length ? /*#__PURE__*/React.createElement("div", { style: { marginTop: 6 } },
-      /*#__PURE__*/React.createElement("div", { style: { fontWeight: 700 } }, "直る列"),
-      /*#__PURE__*/React.createElement("table", { style: { fontSize: 12, borderCollapse: "collapse" } },
-        /*#__PURE__*/React.createElement("tbody", null, j.cols.map(c =>
-          /*#__PURE__*/React.createElement("tr", { key: c.col },
-            /*#__PURE__*/React.createElement("td", { style: { padding: "2px 8px 2px 0" } }, c.col),
-            /*#__PURE__*/React.createElement("td", { style: { padding: "2px 0", textAlign: "right", fontWeight: 700 } }, c.n + " 件"))))))
-      : null);
-}
 
-// ── 台帳の照合の結果を表で出す(v9.06) ──
-//
-// 件数だけでは直しようがない。「どの列が何件違うか」と、
-// 最初の1件の全列を並べる。ここを見て原因を切り分ける。
-function ledgerReportBlock(j) {
-  if (!j || !j.ok) return null;
-  const row = (k, v) => /*#__PURE__*/React.createElement("tr", { key: k },
-    /*#__PURE__*/React.createElement("td", { style: { padding: "2px 8px 2px 0" } }, k),
-    /*#__PURE__*/React.createElement("td", { style: { padding: "2px 0", textAlign: "right", fontWeight: 700 } }, v));
-  const tally = (title, obj) => {
-    const keys = Object.keys(obj || {});
-    if (!keys.length) return null;
-    return /*#__PURE__*/React.createElement("div", { style: { marginTop: 8 } },
-      /*#__PURE__*/React.createElement("div", { style: { fontWeight: 700 } }, title),
-      /*#__PURE__*/React.createElement("table", { style: { fontSize: 12, borderCollapse: "collapse" } },
-        /*#__PURE__*/React.createElement("tbody", null,
-          keys.sort((a, b) => obj[b] - obj[a]).map(k => row(k, obj[k] + " 件")))));
-  };
-  const pair = j.pair && /*#__PURE__*/React.createElement("div", { style: { marginTop: 8 } },
-    /*#__PURE__*/React.createElement("div", { style: { fontWeight: 700 } }, "食い違った1件目(記録" + j.pair.id + ")"),
-    /*#__PURE__*/React.createElement("table", { style: { fontSize: 12, borderCollapse: "collapse" } },
-      /*#__PURE__*/React.createElement("tbody", null, (j.pair.cols || []).map(c =>
-        /*#__PURE__*/React.createElement("tr", { key: c.col },
-          /*#__PURE__*/React.createElement("td", { style: { padding: "2px 8px 2px 0", color: c.same ? "#888" : "#B3261E" } }, (c.same ? "" : "≠ ") + c.col),
-          /*#__PURE__*/React.createElement("td", { style: { padding: "2px 8px 2px 0" } }, "作り直し「" + c.made + "」"),
-          /*#__PURE__*/React.createElement("td", { style: { padding: "2px 0" } }, "台帳「" + c.ledger + "」"))))));
-  return /*#__PURE__*/React.createElement("div", {
-    style: { ...S.note, background: "#F3F6F3", borderRadius: 6, padding: 10, marginTop: 8 }
-  },
-    /*#__PURE__*/React.createElement("table", { style: { fontSize: 12, borderCollapse: "collapse" } },
-      /*#__PURE__*/React.createElement("tbody", null,
-        row("一致", j.same + " 件"),
-        row("食い違い", j.differ + " 件"),
-        row("台帳に無い(作業にはある)", j.onlyWork + " 件"),
-        row("作業に無い(台帳にはある)", j.onlyLedger + " 件"),
-        // 0 でなければ台帳に二重行がある。作り直しでは1行目しか直らない
-        j.dup ? row("記録IDが重なっている行", j.dup + " 件") : null)),
-    tally("食い違った列", j.byCol),
-    tally("台帳に無い作業の内訳(状態・薬剤)", j.onlyWorkBy),
-    pair);
-}
 
 function progressDiffLine() {
   const d = load(PROGRESS_DIFF_KEY, null);
@@ -11445,7 +10157,7 @@ function SettingsTab(p) {
   // APIキーは肩越しに見られると悪用されるので、既定では伏せて表示する。
   // 打ち間違いの確認ができないと困るので、目のボタンで一時的に出せるようにする。
   const [showKey, setShowKey] = useState(false);
-  const [showAuth, setShowAuth] = useState(false); // 共有パスワードの伏せ字を一時的に外す
+ // 共有パスワードの伏せ字を一時的に外す
   const [openSec, setOpenSec] = useState({});
   const toggleSec = key => setOpenSec(s => ({
     ...s,
@@ -11466,7 +10178,7 @@ function SettingsTab(p) {
       localStorage.setItem("tankmix:settingsadv", v ? "on" : "off");
     } catch (e) {/* 保存できなくても表示は切り替わる */}
   };
-  const [showLegacy, setShowLegacy] = useState(false); // 古い共有方式の開閉
+ // 古い共有方式の開閉
   // 送信・共有カードの中の段見出し。ボタンが6つ並んでいて
   // どれを押せばいいのか分からなかったのを、番号付きの段に分ける。
   const secHead = (t, first) => /*#__PURE__*/React.createElement("div", {
@@ -11553,34 +10265,13 @@ function SettingsTab(p) {
     }
   }, "⚠ チームコードを「" + p.teamCodeAtLoad + "」から変えています。前のチームで登録した圃場・作業・薬剤はこの端末に残ったままで、そのまま編集すると新しいチームへ送られます。持ち込みたくなければ、共有をオフにするか、対象の圃場を先に外してください。"))), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "チームコードは、一緒に作業する端末で同じ文字列にします。大文字と小文字は区別されます。")))), /*#__PURE__*/React.createElement("div", {
+  }, "チームコードは、一緒に作業する端末で同じ文字列にします。大文字と小文字は区別されます。")))), /*#__PURE__*/adv && React.createElement(React.Fragment, null, React.createElement("div", {
     style: S.settingsGroupCap
   }, "データのやりとり"), /*#__PURE__*/React.createElement("div", {
     className: "settings-list"
   }, /*#__PURE__*/React.createElement("section", {
     style: S.card
-  }, collapsibleHead("送り先と同期", openSec.send, () => toggleSec("send")), openSec.send && /*#__PURE__*/React.createElement(React.Fragment, null, secHead("送り先", true), React.createElement("div", {
-    style: {
-      ...S.segWrap,
-      marginBottom: 8
-    },
-    role: "group",
-    "aria-label": "送信先の種類"
-  }, [["gas", "GAS(従来)"], ["supabase", "Supabase"]].map(v => /*#__PURE__*/React.createElement("button", {
-    key: v[0],
-    // GAS で使っていた端末が Supabase を押したときは、揃えてから切り替える
-    // (そのまま切り替えると、まだ送っていない編集が重なり扱いで消えることがある)
-    onClick: () => v[0] === "supabase" && p.backend !== "supabase" && (p.gasUrl || "").trim() ? p.switchToSupabase() : p.setBackend(v[0]),
-    "aria-pressed": p.backend === v[0],
-    style: {
-      ...S.seg,
-      ...(p.backend === v[0] ? S.segOn : {})
-    }
-  }, v[1]))), p.backend === "supabase" && React.createElement("p", {
-    style: S.note
-  }, "Supabase(移行先のデータベース)へ送ります。つなぎ先は決まっているので、入れるのはチームコードだけです。この端末は初回に自動でログインし、チームコードのチームに参加します。同じチームの端末どうしで共有されます。スプレッドシートにも控えを残すには、下の「スプレッドシート(GAS)」で「スプレッドシートにも写す」をオンにします。"), p.backend !== "supabase" && /*#__PURE__*/React.createElement("p", {
-    style: S.note
-  }, "GAS(従来)は、下の「スプレッドシート(GAS)」の送信先URLへ送ります。Supabaseを押すと、記録を揃えてから切り替えます。"), adv && (React.createElement("button", {
+  }, collapsibleHead("同期と送り直し", openSec.send, () => toggleSec("send")), openSec.send && /*#__PURE__*/React.createElement(React.Fragment, null, adv && (React.createElement("button", {
     onClick: p.testConnection,
     style: {
       ...S.secondaryBtn,
@@ -11610,7 +10301,7 @@ function SettingsTab(p) {
     value: v
   }, PULL_SEC_LABELS[v]))))), adv && (React.createElement("p", {
     style: S.note
-  }, "短くするほど、他の端末の予定や進捗が早く手元に出ます。そのぶん、スプレッドシート側のスクリプトが回る回数は増えます(端末の台数だけ倍になります)。Apps Script の公式の上限は「1回の実行は最長6分」「同時実行は1ユーザー30まで」で、よく見る「90分/日(個人)・6時間/日(Workspace)」はトリガーの合計実行時間のことで、このアプリが使っているウェブアプリの呼び出しには当たりません。ウェブアプリの1日あたりの呼び出し回数の上限は、公式の表には載っていません(2026-08確認)。ただし制限が無いという意味ではなく、このアプリでは実測していません。まずは30秒で使ってみて、遅ければ短くしてください。画面を裏に回している間と、調合・設定タブを開いている間は取りに行きません。")), adv && (React.createElement("p", {
+  }, "短くするほど、他の端末の予定や進捗が早く手元に出ます。そのぶん通信の回数は増えます(変わりがなければ中身はほとんど流れません)。まずは30秒で使ってみて、遅ければ短くしてください。画面を裏に回している間と、調合・設定タブを開いている間は取りに行きません。")), adv && (React.createElement("p", {
     style: S.note
   }, "圃場と薬剤は、登録・編集・削除した時点で自動的に送られます。このボタンは、圏外だったときの送り直しと、他の端末が入れた分を今すぐ受け取るためのものです。変わったものだけをやりとりするので、他の端末が足した圃場や薬剤を消しません。")), adv && (secHead("作業データの送り直し")), adv && (React.createElement("button", {
     onClick: () => p.pushPlan(),
@@ -11629,350 +10320,9 @@ function SettingsTab(p) {
     }
   }, "🚦 実績を送り直す")), adv && (React.createElement("p", {
     style: S.note
-  }, "作業タブの送信ボタンを押す運用です(v9.38以降、自動では送りません)。ここは圏外だったときの送り直し用です。「作業予定」は登録した圃場(予定)を、「実績」は散布し終えた圃場を送ります。どちらも作業タブのボタンと中身は同じで、実績を受けたGAS側がスプレッドシートの「作業」と「防除記録」の両方に書きます。")), adv && (React.createElement("p", {
+  }, "作業タブの送信ボタンを押す運用です(v9.38以降、自動では送りません)。ここは圏外だったときの送り直し用です。「作業予定」は登録した圃場(予定)を、「実績」は散布し終えた圃場を送ります。どちらも作業タブのボタンと中身は同じです。")), adv && (React.createElement("p", {
     style: S.note
-  }, "共有・送信される内容は、圃場名・作物・面積・圃場の位置情報(地図で囲んだ緯度経度)・地区・薬剤・作業記録・記録者名と、この端末を区別するための端末ID(初回起動時に作られる意味のない文字列で、機種や電話番号とは無関係です)です。作業者の現在地は送信しません。送信先は、あなたが設定したGoogleスプレッドシートと、このアプリ用のSupabaseのデータベースだけで、このアプリの作者を含む第三者には送信されません。")))), /*#__PURE__*/React.createElement("section", {
-    style: S.card
-  }, collapsibleHead("スプレッドシート(GAS)", openSec.sheet, () => toggleSec("sheet")), openSec.sheet && /*#__PURE__*/React.createElement(React.Fragment, null, React.createElement("label", {
-    style: S.areaField
-  }, /*#__PURE__*/React.createElement("span", {
-    style: S.smallLabel
-  }, "送信先URL(Apps ScriptのウェブアプリURL)"), /*#__PURE__*/React.createElement("input", {
-    value: p.gasUrl,
-    onChange: e => p.setGasUrl(e.target.value),
-    placeholder: "https://script.google.com/macros/s/…/exec",
-    style: S.fieldInput,
-    inputMode: "url",
-    autoCapitalize: "off"
-  })), /*#__PURE__*/React.createElement("div", {
-    style: {
-      ...S.smallLabel,
-      marginTop: 12
-    }
-  }, "共有パスワード(GASのSHARED_SECRETと同じ文字列)"), /*#__PURE__*/React.createElement("div", {
-    style: {
-      display: "flex",
-      gap: 8,
-      alignItems: "center",
-      marginTop: 6
-    }
-  }, /*#__PURE__*/React.createElement("input", {
-    // APIキー欄と同じ考え方。type=password で端末に伏せ字を任せる
-    // (自前で●に置き換えると本物の値が消え、空のまま保存する事故になる)
-    type: showAuth ? "text" : "password",
-    value: p.authKey,
-    onChange: e => p.setAuthKey(e.target.value),
-    placeholder: "未設定なら空欄のまま",
-    style: {
-      ...S.fieldInput,
-      flex: 1,
-      fontFamily: "monospace",
-      fontSize: 14
-    },
-    autoComplete: "off",
-    autoCapitalize: "off",
-    autoCorrect: "off",
-    spellCheck: false
-  }), /*#__PURE__*/React.createElement("button", {
-    onClick: () => setShowAuth(v => !v),
-    style: {
-      ...S.smallSecondary,
-      flexShrink: 0
-    },
-    title: showAuth ? "パスワードを隠す" : "パスワードを表示する",
-    "aria-label": showAuth ? "パスワードを隠す" : "パスワードを表示する"
-  }, showAuth ? "🙈" : "👁")), /*#__PURE__*/adv && (React.createElement("p", {
-    style: S.note
-  }, "共有パスワードはGAS側でスクリプトプロパティ SHARED_SECRET を設定しているときだけ使います。未設定なら空欄で動きますが、その場合はURLを知っている人なら誰でも書き込めます。送り先をSupabaseにした端末も、スプレッドシートへの写しにこのURLとパスワードを使います。")), adv && (p.backend !== "supabase" && /*#__PURE__*/React.createElement("div", {
-    style: S.mirrorBox
-  }, /*#__PURE__*/React.createElement("div", {
-    style: {
-      display: "flex",
-      alignItems: "center",
-      gap: 10
-    }
-  }, /*#__PURE__*/React.createElement("div", {
-    style: {
-      flex: 1,
-      fontWeight: 700,
-      fontSize: 14,
-      color: "#1C2B21"
-    }
-  }, "Supabaseにも写す(並行運用)"), /*#__PURE__*/React.createElement("button", {
-    onClick: () => p.setMirrorOn(!p.mirrorOn),
-    "aria-pressed": p.mirrorOn,
-    style: {
-      ...S.smallSecondary,
-      minWidth: 72,
-      ...(p.mirrorOn ? {
-        background: "#2F6B45",
-        color: "#fff",
-        borderColor: "transparent"
-      } : {})
-    }
-  }, p.mirrorOn ? "オン" : "オフ")), /*#__PURE__*/React.createElement("p", {
-    style: {
-      ...S.note,
-      marginTop: 6
-    }
-  }, "送り先はGASのまま、スプレッドシートの変更をSupabaseにも写します。受信のたびに(3分に1回まで)裏で写します。スプレッドシートが正本なので、Supabase側は上書きされます。移行の試運転のあいだだけオンにします。"), p.mirrorOn && /*#__PURE__*/React.createElement("div", {
-    style: {
-      fontSize: 13,
-      color: p.mirrorLog && !p.mirrorLog.ok ? "#9A3B26" : "#5b6b60",
-      marginTop: 4
-    }
-  }, p.mirrorLog ? "最後に写した: " + (() => { const d = new Date(p.mirrorLog.at); return isNaN(d) ? "" : (d.getMonth() + 1) + "/" + d.getDate() + " " + d.toTimeString().slice(0, 5); })() + " ・ " + (p.mirrorLog.ok ? p.mirrorLog.n + "件" : "失敗(" + p.mirrorLog.error + ")") : "まだ写していません"), /*#__PURE__*/React.createElement("div", {
-    style: {
-      display: "flex",
-      gap: 8,
-      marginTop: 10,
-      flexWrap: "wrap"
-    }
-  }, /*#__PURE__*/React.createElement("button", {
-    onClick: p.compareMirror,
-    style: {
-      ...S.smallSecondary,
-      flex: 1
-    }
-  }, "🔍 突き合わせる"), p.mirrorOn && /*#__PURE__*/React.createElement("button", {
-    onClick: () => p.runMirrorNow({
-      quiet: false
-    }),
-    style: {
-      ...S.smallSecondary,
-      flex: 1
-    }
-  }, "今すぐ写す")), p.mirrorReport && /*#__PURE__*/React.createElement("div", {
-    style: {
-      marginTop: 10
-    }
-  }, /*#__PURE__*/React.createElement("div", {
-    style: {
-      ...S.recTableWrap,
-      marginTop: 0
-    }
-  }, /*#__PURE__*/React.createElement("table", {
-    style: S.recTable,
-    className: "num"
-  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, ["", "シート", "Supabase", "足りない", "違う", "消し残り", "Supabaseだけ"].map((h, i) => /*#__PURE__*/React.createElement("th", {
-    key: i,
-    style: {
-      ...S.recTh,
-      position: "static",
-      textAlign: i ? "right" : "left",
-      padding: "5px 6px",
-      fontSize: 12
-    }
-  }, h)))), /*#__PURE__*/React.createElement("tbody", null, SB_MIRROR_KINDS.map(k => {
-    const r = p.mirrorReport.sum[k];
-    const cell = (v, warn) => /*#__PURE__*/React.createElement("td", {
-      style: {
-        ...S.recTd,
-        textAlign: "right",
-        padding: "5px 6px",
-        color: warn && v ? "#9A3B26" : "#1C2B21",
-        fontWeight: warn && v ? 800 : 400
-      }
-    }, v);
-    return /*#__PURE__*/React.createElement("tr", {
-      key: k
-    }, /*#__PURE__*/React.createElement("td", {
-      style: {
-        ...S.recTd,
-        padding: "5px 6px",
-        fontWeight: 700,
-        whiteSpace: "nowrap"
-      }
-    }, SB_MIRROR_LABEL[k]), cell(r.gas), cell(r.sb), cell(r.missing, true), cell(r.differ, true), cell(r.gone, true), cell(r.extra, true));
-  })))), /*#__PURE__*/React.createElement("p", {
-    style: {
-      ...S.note,
-      marginTop: 6
-    }
-  }, p.mirrorReport.at, " 時点。件数は消したものを除きます。", p.mirrorReport.bad ? "「足りない・違う・消し残り」は、下のボタンでスプレッドシートに合わせられます。" : "スプレッドシートとSupabaseは一致しています。", "「Supabaseだけ」は、Supabaseを選んだ端末が書いたもので、合わせても消しません。"), p.mirrorReport.bad > 0 && p.mirrorOn && /*#__PURE__*/React.createElement("button", {
-    onClick: async () => {
-      await p.runMirrorNow({
-        quiet: false,
-        full: true
-      });
-      p.compareMirror();
-    },
-    style: {
-      ...S.smallPrimary,
-      width: "100%",
-      marginTop: 4
-    }
-  }, "Supabaseをスプレッドシートに合わせる(" + p.mirrorReport.bad + "件)"), p.mirrorReport.bad > 0 && !p.mirrorOn && /*#__PURE__*/React.createElement("p", {
-    style: S.note
-  }, "合わせるには、先に「Supabaseにも写す」をオンにしてください。")), /*#__PURE__*/React.createElement("div", {
-    style: {
-      borderTop: "1px solid #DCE4D6",
-      marginTop: 12,
-      paddingTop: 12
-    }
-  }, /*#__PURE__*/React.createElement("button", {
-    onClick: p.switchToSupabase,
-    disabled: p.syncing,
-    style: {
-      ...S.primaryBtn,
-      width: "100%",
-      opacity: p.syncing ? 0.5 : 1
-    }
-  }, "Supabaseに切り替える"), /*#__PURE__*/React.createElement("p", {
-    style: {
-      ...S.note,
-      marginTop: 6
-    }
-  }, "スプレッドシートの記録をSupabaseに揃えてから、この端末の送り先をSupabaseにします。切り替えたあとも、変更はスプレッドシートにも写します。チームの端末は、なるべく同じ日に切り替えてください。")))), !adv && p.backend !== "supabase" && /*#__PURE__*/React.createElement("div", {
-    style: S.mirrorBox
-  }, /*#__PURE__*/React.createElement("button", {
-    onClick: p.switchToSupabase,
-    disabled: p.syncing,
-    style: {
-      ...S.primaryBtn,
-      width: "100%"
-    }
-  }, "Supabaseに切り替える"), /*#__PURE__*/React.createElement("p", {
-    style: {
-      ...S.note,
-      marginBottom: 0
-    }
-  }, "スプレッドシートの記録をSupabaseに揃えてから、この端末の送り先をSupabaseにします。切り替えたあとも、変更はスプレッドシートにも写します。")), p.backend === "supabase" && /*#__PURE__*/React.createElement("div", {
-    style: S.mirrorBox
-  }, /*#__PURE__*/React.createElement("div", {
-    style: {
-      display: "flex",
-      alignItems: "center",
-      gap: 10
-    }
-  }, /*#__PURE__*/React.createElement("div", {
-    style: {
-      flex: 1,
-      fontWeight: 700,
-      fontSize: 14,
-      color: "#1C2B21"
-    }
-  }, "スプレッドシートにも写す"), /*#__PURE__*/React.createElement("button", {
-    onClick: () => p.setSheetOn(!p.sheetOn),
-    "aria-pressed": p.sheetOn,
-    style: {
-      ...S.smallSecondary,
-      minWidth: 72,
-      ...(p.sheetOn ? {
-        background: "#2F6B45",
-        color: "#fff",
-        borderColor: "transparent"
-      } : {})
-    }
-  }, p.sheetOn ? "オン" : "オフ")), /*#__PURE__*/React.createElement("p", {
-    style: {
-      ...S.note,
-      marginTop: 6
-    }
-  }, "Supabaseに入った変更を、GASのスプレッドシート(作業・圃場・薬剤と防除記録)にも送ります。今シーズンはスプレッドシートを控えとして残すためのものです。オンにすると、スプレッドシートに無い記録や古いままの記録をまず送り、そのあとの変更も写します。GASのURLと共有パスワードは、このカードの上の欄のものを使います。"), p.sheetOn && /*#__PURE__*/React.createElement("div", {
-    style: {
-      display: "flex",
-      alignItems: "center",
-      gap: 8,
-      marginTop: 4
-    }
-  }, /*#__PURE__*/React.createElement("span", {
-    style: {
-      flex: 1,
-      fontSize: 13,
-      color: p.sheetLog && !p.sheetLog.ok ? "#9A3B26" : "#5b6b60"
-    }
-  }, p.sheetLog ? "最後に写した: " + (() => {
-    const d = new Date(p.sheetLog.at);
-    return isNaN(d) ? "" : d.getMonth() + 1 + "/" + d.getDate() + " " + d.toTimeString().slice(0, 5);
-  })() + " ・ " + (p.sheetLog.ok ? p.sheetLog.n + "件" : "失敗(" + p.sheetLog.error + ")") : "まだ写していません"), /*#__PURE__*/React.createElement("button", {
-    onClick: () => p.runSheetNow({
-      quiet: false
-    }),
-    style: S.smallSecondary
-  }, "今すぐ写す"))), adv && (p.backend === "supabase" && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
-    onClick: p.importFromGas,
-    disabled: p.syncing,
-    style: {
-      ...S.secondaryBtn,
-      width: "100%",
-      marginTop: 8,
-      opacity: p.syncing ? 0.5 : 1
-    }
-  }, "📥 スプレッドシートの記録を取り込む"), /*#__PURE__*/React.createElement("p", {
-    style: S.note
-  }, "GASのスプレッドシート(圃場マスタ・作業・薬剤マスタ)にある、このチームの記録をSupabaseへ写します。移行のときにチームで1台が1回押せば足ります。何度押しても二重には入りません。Supabaseで既に直された行は上書きしません。スプレッドシート側は書き換えないので、元の記録はそのまま残ります。「防除記録」シートは作業から作り直せるので写しません(Supabaseでは作業から台帳を出します)。"))))), /*#__PURE__*/adv && (React.createElement("section", {
-    style: S.card
-  }, collapsibleHead("開発用・古い方式(通常は使いません)", openSec.dev, () => toggleSec("dev")), openSec.dev && /*#__PURE__*/React.createElement(React.Fragment, null, !(p.backend === "supabase") && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
-    onClick: p.ledgerCheck,
-    style: {
-      ...S.smallSecondary,
-      width: "100%",
-      marginTop: 8
-    }
-  }, "🧾 台帳の照合(開発用)"), /*#__PURE__*/React.createElement("button", {
-    // 下見は常に purge 付きで呼ぶ。消せる件数まで見せておかないと、
-    // 「余分な行も消す」のボタンを出すかどうかが決められない(v9.27)
-    onClick: () => p.ledgerRebuild(true, true),
-    style: {
-      ...S.smallSecondary,
-      width: "100%",
-      marginTop: 6
-    }
-  }, "🔍 台帳の作り直し(下見・書きません)"), p.ledgerPlan && p.ledgerPlan.ok && /*#__PURE__*/React.createElement("button", {
-    onClick: () => p.ledgerRebuild(false),
-    style: {
-      ...S.smallSecondary,
-      width: "100%",
-      marginTop: 6
-    }
-  }, "✍ 下見のとおりに作り直す(足す " + p.ledgerPlan.added + " / 直す " + p.ledgerPlan.updated + ")"), p.ledgerPlan && p.ledgerPlan.ok && p.ledgerPlan.dryRun && p.ledgerPlan.purgeable > 0 && /*#__PURE__*/React.createElement("button", {
-    // 行を消す唯一の入口(v9.27)。足す・直すだけのボタンとは分けてある。
-    // 同じボタンに相乗りさせると、消すつもりが無いときにも消えてしまう
-    onClick: () => p.ledgerRebuild(false, true),
-    style: {
-      ...S.smallDanger,
-      width: "100%",
-      marginTop: 6
-    }
-  }, "🧹 余分な行も消して作り直す(消す " + p.ledgerPlan.purgeable + ")"), ledgerPlanBlock(p.ledgerPlan), ledgerPlanBlock(p.ledgerDone), /*#__PURE__*/React.createElement("p", {
-    style: S.note
-  }, "「台帳の照合」は、「防除記録」シートを「作業」シートから作り直せるかを見るためのものです(読むだけで、シートは書き換えません)。v9.15 で、端末が台帳へ別に送っていた仕組み(調合・実績・取り消しの個別送信)は既にやめてあります。台帳は進捗の送信(pushWorks)を受けたGAS側が直接書きます。ここは食い違いが出ていないかを確かめる開発用の道具として残しています。"), ledgerReportBlock(p.ledgerReport)), secHead("古い方式", true), React.createElement("button", {
-    onClick: () => setShowLegacy(v => !v),
-    style: {
-      ...S.smallSecondary,
-      width: "100%"
-    }
-  }, showLegacy ? "閉じる" : "開く"), showLegacy && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
-    style: {
-      ...S.btnRow,
-      marginTop: 10
-    }
-  },
-  // 「☁↑ 端末→共有へ保存」は v8.99 で外した。
-  //
-  // 全データを1セル(上陀45,000文字)に入れる作りで、170圃場なら
-  // 1日ぶんで 96,587文字(実測)。上限の2倍で、**押しても必ず失敗する**。
-  // 加えて、他の端末があとから足したものを消す。
-  //
-  // 読込(cloudLoad)は残してある。過去に保存した小さいデータを
-  // 取り出す道を塞ぐ理由がない。GAS側の cloudSave も残してあるので、
-  // 古い版のアプリからは今までどおり保存できる。
-  /*#__PURE__*/React.createElement("button", {
-    onClick: p.cloudLoad,
-    disabled: p.syncing,
-    style: {
-      ...S.smallSecondary,
-      padding: "13px 0"
-    }
-  }, "☁↓ 共有→端末へ読込")), /*#__PURE__*/React.createElement("p", {
-    style: {
-      ...S.note,
-      color: "#A15E08"
-    }
-  }, "圃場・薬剤・作業リストを丸ごと入れ替える古い方式です。この端末の中身は置き換わり、他の端末があとから足したものは消えます。古い版の端末から移すときだけ使ってください。"), /*#__PURE__*/React.createElement("p", {
-    style: S.note
-  }, "※ 対になっていた「☁↑ 端末→共有へ保存」は v8.99 で外しました。全データを1つのセル(上限 45,000文字)に入れる作りで、170圃場なら1日ぶんで 96,587文字になり、押しても必ず失敗しました。共有は上の「🔁 今すぐ同期する」で行います。")))))), /*#__PURE__*/React.createElement("div", {
+  }, "共有・送信される内容は、圃場名・作物・面積・圃場の位置情報(地図で囲んだ緯度経度)・地区・薬剤・作業記録・記録者名と、この端末を区別するための端末ID(初回起動時に作られる意味のない文字列で、機種や電話番号とは無関係です)です。作業者の現在地は送信しません。送信先は、このアプリ用のSupabaseのデータベースだけです(スプレッドシートへは、チームのGoogleスプレッドシートのスクリプトがそこから写します)。このアプリの作者を含む第三者には送信されません。")))))), /*#__PURE__*/React.createElement("div", {
     style: S.settingsGroupCap
   }, "記録・表示"), /*#__PURE__*/React.createElement("div", {
     className: "settings-list"
@@ -12294,7 +10644,7 @@ function SettingsTab(p) {
     }
   }, "🗑 この端末のデータをすべて消去"), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "圃場・作業記録・APIキーなど、この端末に保存されているすべてのデータを削除します。端末を手放す・譲渡する前に実行してください。送信済みの記録はスプレッドシート側に残ります。この操作は取り消せません。誤タップ防止のため、確認ダイアログのあとに「消去」と入力する画面が出ます。")))), React.createElement("section", {
+  }, "圃場・作業記録・APIキーなど、この端末に保存されているすべてのデータを削除します。端末を手放す・譲渡する前に実行してください。送信済みの記録はSupabaseのデータベースに残ります。この操作は取り消せません。誤タップ防止のため、確認ダイアログのあとに「消去」と入力する画面が出ます。")))), React.createElement("section", {
     style: S.card
   }, collapsibleHead("使い方ガイド", openSec.guide, () => toggleSec("guide")), openSec.guide && [{
     title: "🧮 薬剤登録・希釈計算タブ(起動画面。以下「調合タブ」)",
@@ -12313,7 +10663,7 @@ function SettingsTab(p) {
     desc: "面積(a/ha/反/町)と薬量(L/mL/kg/g)の表示単位を切り替えられます。データは常にa・Lで保存され、表示だけ変換されます。作物マスタの管理もここで行います。「散布タンク」では散布車の水タンクの容量を設定でき、作業タブの補給の目印に使われます。送信先URL(GASのウェブアプリURL)は一度設定すれば保存されます。GASを再デプロイするときは「デプロイを管理→編集→新しいバージョン」を使うとURLが変わりません。チームコードを使って複数端末間でデータを共有できます。このガイドとバージョン履歴もここで確認できます。"
   }, {
     title: "📡 送信とバックアップ",
-    desc: "作業の送信は2つに分かれています。作業前は「本日の作業圃場登録」の中の「☁ 作業予定を共有」で、登録した圃場(予定)を他の端末へ配ります。散布後は地図/一覧の下の「☁ 実績を送信」で、済ませた圃場の実績を送ります。どちらも「作業日で選んでいる日」に限らず、たまっている未送信ぶんをまとめて送ります。台帳(防除記録)には実績の送信を受けたGAS側が直接書き込みます(予定・調合だけの圃場は「作業」シートには載りますが台帳には載りません)。送信は手動です(v9.38以降、自動では送りません)。圏外でも記録は端末に残るので、電波が戻ってからボタンを押してください。設定タブの「📋 作業予定を送り直す」「🚦 実績を送り直す」は同じ送信のやり直し用です。圃場・薬剤は登録・編集・削除した時点で別に自動送信され、設定タブの「🔁 今すぐ同期する」で送り直せます。端末どうしの共有はチームコードで行い、変わったものだけが自動でやりとりされます(設定タブの「☁↑ 端末→共有へ保存」「☁↓ 共有→端末へ読込」は丸ごと上書きする古い方式で、④に畳んであります)。"
+    desc: "作業の送信は2つに分かれています。作業前は「本日の作業圃場登録」の中の「☁ 作業予定を共有」で、登録した圃場(予定)を他の端末へ配ります。散布後は地図/一覧の下の「☁ 実績を送信」で、済ませた圃場の実績を送ります。どちらも「作業日で選んでいる日」に限らず、たまっている未送信ぶんをまとめて送ります。送った記録はSupabaseのデータベースに入り、スプレッドシートの「作業」「防除記録」(台帳)へは1時間ごとに写ります(予定・調合だけの圃場は台帳には載りません)。送信は手動です(v9.38以降、自動では送りません)。圏外でも記録は端末に残るので、電波が戻ってからボタンを押してください。設定タブの「📋 作業予定を送り直す」「🚦 実績を送り直す」は同じ送信のやり直し用です。圃場・薬剤は登録・編集・削除した時点で別に自動送信され、設定タブの「🔁 今すぐ同期する」で送り直せます。端末どうしの共有はチームコードで行い、変わったものだけが自動でやりとりされます。"
   }].map((item, i) => /*#__PURE__*/React.createElement("div", {
     key: i,
     style: {
@@ -12992,7 +11342,7 @@ function SettingsTab(p) {
       ...S.note,
       textAlign: "center"
     }
-  }, adv ? "送り直し・移行・開発用などの普段使わない設定も出しています" : "送り直し・タンク・使用回数・全消去などは、ここを押すと出ます"));
+  }, adv ? "送り直し・接続テストなどの普段使わない設定も出しています" : "送り直し・タンク・使用回数・全消去などは、ここを押すと出ます"));
 }
 
 // ═══════════════════ 全画面で作図するときの操作バー ═══════════════════
@@ -13328,11 +11678,6 @@ const serverOrphans = (items, works, from, to) => {
 // 見るのは地図の見た目を決める項目だけ。at や sprayedL は吹き出しの中身で、
 // ここがずれても色は変わらないが、吹き出しも見比べる対象なので入れる。
 const PROGRESS_DIFF_KEY = "tankmix:progressdiff";
-const LEDGER_CHECK_KEY = "tankmix:ledgercheck";
-const LEDGER_PLAN_KEY = "tankmix:ledgerplan";
-// 下見の有効期限。長くすると、その間に他の端末が送った作業のぶんだけ
-// 確認に出す件数が実物とずれる。10分は未計測の暫定値
-const LEDGER_PLAN_MAX_AGE_MS = 10 * 60 * 1000;
 const PROGRESS_DIFF_KEYS = ["status", "by", "at", "sprayedL", "plannedL", "areaA", "prevDate"];
 const progressMapDiff = (a, b) => {
   const out = [];
@@ -14586,7 +12931,7 @@ function ProgressMapTab(p) {
     setLoading(false);
     if (!r || r.error) {
       const e = r && r.error;
-      setErr(e === "共有オフ" ? "共有がオフです。画面右上の「🚫 共有オフ」を押すと、最新を取りに行けます" : e === "設定" ? "設定タブで「送信先URL」と「チームコード」を入れてください" : e === "通信" ? "取得できません。電波の届く場所でもう一度お試しください" : e === "GAS" || e === "invalid payload" ? "スプレッドシート側のスクリプトが古い版です。Code.gs を貼り直して「新バージョン」でデプロイしてください" :e === "auth" ? "共有パスワードが違います。設定タブで確認してください" : "取得できません(" + (e || "不明") + ")");
+      setErr(e === "共有オフ" ? "共有がオフです。画面右上の「🚫 共有オフ」を押すと、最新を取りに行けます" : e === "設定" ? "設定タブで「チームコード」を入れてください" : e === "通信" ? "取得できません。電波の届く場所でもう一度お試しください" : e === "GAS" || e === "invalid payload" ? "スプレッドシート側のスクリプトが古い版です。Code.gs を貼り直して「新バージョン」でデプロイしてください" :e === "auth" ? "共有パスワードが違います。設定タブで確認してください" : "取得できません(" + (e || "不明") + ")");
       return;
     }
     const next = {

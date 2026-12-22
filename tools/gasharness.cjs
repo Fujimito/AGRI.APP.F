@@ -211,11 +211,13 @@ function makeContext(props) {
     // こちらの Date を渡して realm を揃える。
     Date,
     SHEET_STATE: ss,          // テスト側から中身を覗くための参照
+    SCRIPT_PROPS: scriptProps, // テスト側からスクリプト プロパティを覗くための参照
     LOCK_FREE: true,          // false にするとロックが取れない状況を再現する
     SpreadsheetApp: { getActiveSpreadsheet: () => ss },
     PropertiesService: {
       getScriptProperties: () => ({
         getProperty: k => (k in scriptProps ? scriptProps[k] : null),
+        setProperty: (k, v) => { scriptProps[k] = String(v); },
       }),
     },
     LockService: {

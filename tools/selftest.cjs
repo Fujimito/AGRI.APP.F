@@ -39,7 +39,7 @@ const EXPORTS = [
   "DUP_NEAR_RATIO", "DUP_NEAR_MIN_M", "DUP_AREA_RATIO",
   "computeMixDose",
   "recordFieldKey", "filterRecords", "summarizeRecords", "fmtChemAmount", "worksToCSV",
-  "SB_URL", "SB_KEY", "SB_REPORT_KEYS", "sbStable", "sbHash", "sbGroups", "sbTouch", "sbAdoptRow", "makeSbBackend", "gasPullToSbItems", "recordRow", "rememberRecordTeam", "runMirror", "mirrorDiff", "SB_MIRROR_KINDS", "runSheetMirror", "sheetMirrorSeed", "editIso", "sbRowNewer", "sheetBackfillTodo", "runSheetBackfill",
+  "SB_URL", "SB_KEY", "SB_REPORT_KEYS", "sbStable", "sbHash", "sbGroups", "sbTouch", "sbAdoptRow", "makeSbBackend", "recordRow", "rememberRecordTeam",
 ];
 
 // 末尾の描画開始行を差し替える。ここが変わったらテスト側も直すこと
@@ -1157,12 +1157,6 @@ eq("薬剤検索 空文字は呼び出し側で弾く前提", t.searchChemDb(db,
   eq("pushProgress の成功時に台帳の印(synced/reportSynced/unreportPending)を立て直す",
     src.includes("synced: true,\n        reportSynced: w.reported ? true : w.reportSynced,\n        unreportPending: false"), true);
 
-  // 接続テストの「古いGAS」判定は、Task1で足された ledgerFromWorks を見る。
-  // pushChems のままだと、台帳を書けない古いGASを繋いでも警告が出ない
-  eq("接続テストの古いGAS判定は ledgerFromWorks を見る",
-    src.includes('feats.indexOf("ledgerFromWorks") < 0'), true);
-  eq("古いGAS判定に pushChems は使っていない",
-    src.includes('feats.indexOf("pushChems") < 0'), false);
 }
 
 // ── 送信ボタンの文言・配線(v9.41で予定共有/実績送信に分けた) ────────────────
@@ -1319,31 +1313,6 @@ eq("薬剤検索 空文字は呼び出し側で弾く前提", t.searchChemDb(db,
   eq("pushItems はGASの生の応答を戻り値に含める(resフィールド)",
     src.includes("      sent += part.length;\n      res = j;\n    }\n    return {\n      ok: true,\n      sent,\n      res\n    };"), true);
 
-  eq("oldGasLedgerWarnedRef を宣言している(セッション中1回だけに絞るref)",
-    src.includes("const oldGasLedgerWarnedRef = useRef(false);"), true);
-
-  eq("pushProgress は応答にledgerAddedが無ければ古いGASと判定する",
-    src.includes('if (r.res && !("ledgerAdded" in r.res) && !oldGasLedgerWarnedRef.current) {'), true);
-
-  eq("警告は一度出したらrefを立てて以後は出さない",
-    src.includes("oldGasLedgerWarnedRef.current = true;\n        flash("), true);
-
-  eq("警告文は台帳が更新されていないことを伝える",
-    src.includes("防除記録(台帳)が更新されていません"), true);
-  eq("警告文は作業シートには記録が残っていて失われていないと伝える",
-    src.includes("作業」シートに保存されているので失われていません"), true);
-  eq("警告文は台帳の作り直しへ誘導する",
-    src.includes("台帳の作り直し"), true);
-
-  // 送信を止めていない: 古いGAS判定の分岐が r.ok チェックの後、
-  // つまり「送信は成功」の扱いのまま追加されていることをソース順で確認する
-  const iOk = src.indexOf("if (!r.ok) {");
-  const iOld = src.indexOf('if (r.res && !("ledgerAdded" in r.res)');
-  const iDone = src.indexOf("const done = new Map(pend.map(w => [w.id, w.updatedAt]));");
-  eq("古いGAS判定は r.ok チェックのあとに来る(送信失敗パスとは別)",
-    iOk >= 0 && iOld > iOk, true);
-  eq("古いGAS判定のあとも従来通りsynced化(done)まで進む(送信を止めない)",
-    iDone > iOld, true);
 }
 
 // ── 記録者ごとの実績集計(v8.97) ──────────────
@@ -1550,72 +1519,11 @@ eq("薬剤検索 空文字は呼び出し側で弾く前提", t.searchChemDb(db,
   // 古いGASはこの列を返さない。空で上書きしないこと(v8.78 で一度壊している)
   eq("無ければ手元を残す",
     src.includes('reportMemo: inc.reportMemo || old.reportMemo || ""'), true);
-  eq("照合を手で呼べる", src.includes('type: "ledgerCheck",'), true);
-  // 件数だけでは直しようがない。どの列が何件違うかを出す(v9.06)
-  eq("結果を表で出す", src.includes("ledgerReportBlock(p.ledgerReport)"), true);
-  eq("結果を残す", src.includes("save(LEDGER_CHECK_KEY, j);"), true);
-  eq("列ごとの件数を見る", src.includes('tally("食い違った列", j.byCol)'), true);
-  // ── 台帳の作り直し(v9.07) ──
-  // 元帳を書き換えるので、先に下見を出してから実行する
-  // 下見は常に purge 付き(v9.27)。消せる件数を先に知らないと、
-  // 「余分な行も消す」ボタンを出すかどうかが決められない
-  eq("下見を先に呼べる", src.includes("p.ledgerRebuild(true, true)"), true);
-  eq("実行も呼べる", src.includes("p.ledgerRebuild(false)"), true);
-  // 下見を取っていなければ実行させない。
-  // ただし .ok だけを見るのでは足りない(v9.09)。
-  // 実行の結果も .ok なので、古い件数のままもう一度押せてしまう。
-  // 「下見そのもの」かつ「取ってから新しい」ことを見る
-  eq("下見そのものでなければ実行しない",
-    src.includes("d.dryRun === true && d.at &&"), true);
-  eq("古い下見は使わない",
-    src.includes("Date.now() - Date.parse(d.at) < LEDGER_PLAN_MAX_AGE_MS"), true);
-  eq("実行したら下見を捨てる",
-    src.includes("localStorage.removeItem(LEDGER_PLAN_KEY);"), true);
-  // 実行前に件数を見せて確認を取る
-  eq("実行前に確認を取る", src.includes("window.confirm("), true);
-  eq("purge を付けなければ行を消さないと書いてある",
-    src.includes('"\\n行は消しません。"'), true);
-  eq("下見の結果を出す", src.includes("ledgerPlanBlock(p.ledgerPlan)"), true);
-
-  // ── 余分な行を消す道(v9.27) ──
-  // 台帳は転記元にする1枚なので、作業シートにもう無い行が残ると読み違える。
-  // 消すのは専用のボタンからだけ。足す・直すのボタンに相乗りさせない
-  eq("消すのは別のボタン", src.includes("p.ledgerRebuild(false, true)"), true);
-  eq("消せる行が無ければボタンを出さない",
-    src.includes("p.ledgerPlan.purgeable > 0"), true);
-  eq("ボタンに消す件数を出す",
-    src.includes('"🧹 余分な行も消して作り直す(消す " + p.ledgerPlan.purgeable'), true);
-  eq("消すボタンは危険色", /purgeable > 0[\s\S]{0,400}S\.smallDanger/.test(src), true);
-  // 確認の画面に、退避先のシート名と「消さないもの」を出す
-  eq("確認に消す件数を出す",
-    src.includes('"・消す行 " + (d.purgeable || 0)'), true);
-  eq("確認に退避先を出す", src.includes("へ退避します。"), true);
-  eq("確認に消さない行を書く",
-    src.includes("他のチームの行と、チーム欄が空の古い行は消しません。"), true);
-  // 退避に失敗したときは1行も触っていない。そう読めるように知らせる
-  eq("退避に失敗したら台帳は無傷だと伝える",
-    src.includes('j.error === "backup"') &&
-    src.includes("台帳は1行も変わっていません"), true);
-  // GAS へ purge を渡していなければ、ボタンを押しても何も消えない
-  eq("purge を送信に載せる", src.includes("purge: !!purge"), true);
-  // 下見は実行すると捨てるので、そのままでは退避先のシート名が画面から消える。
-  // 名前は元に戻したいときの唯一の手がかりなので、実行の結果を別に残す
-  eq("実行の結果を残す", src.includes("setLedgerDone(j);"), true);
-  eq("実行の結果も画面に出す", src.includes("ledgerPlanBlock(p.ledgerDone)"), true);
-  eq("下見を取り直したら前回の実行結果は消す",
-    src.includes("setLedgerDone(null);"), true);
-  eq("実行の結果に退避先を出す", src.includes('"消した " + j.purged + " 件 ／ 退避先 " + j.backupName'), true);
-  // 「足す 258 件」だけでは、その中身が判断できない。
-  // 実施済なのか予定のままなのかを確認の画面にも出す(v9.09)
-  eq("足す行の内訳を確認に出す", src.includes("d.addedBy[k]"), true);
-  eq("足す行の内訳を表にも出す", src.includes('"足す行の内訳"'), true);
   // ── 進捗の照合の数取り(v9.09) ──
   // 版が上がったら数え直す。直した版でも古い差分の数が
   // 出続けると、「差分00が続いたら外す」を二度と観測できない
   eq("版を覚えておく", src.includes("ver: APP_VERSION,"), true);
   eq("版が違えば数え直す", src.includes("saved && saved.ver === APP_VERSION"), true);
-  eq("照合は書き込まない(ボタンの案内に明記)",
-    src.includes("読むだけで、シートは書き換えません"), true);
 }
 
 // ── 重なる札を間引く(v9.02) ────────────────────
@@ -2125,12 +2033,6 @@ eq("版数 app.js と sw.js が一致", swVer, t.APP_VERSION);
   eq("無いものを外しても壊れない", tog(["1"], [9], false), ["1"]);
   eq("全部外す", tog(["1", "2"], ["1", "2"], false), []);
 
-  // ★S2: 共有へ送るものは生の一覧のまま。ここが fieldsShown になると、
-  // この端末の除外が他の全端末とサーバーから圃場を消す。
-  eq("cloudSave は生の fields を送る",
-     src.includes("fields: fields.map(compactField)"), true);
-  eq("cloudSave は除外後の一覧を送らない",
-     src.includes("fields: fieldsShown.map(compactField)"), false);
   // pushFieldsSync は保存済みの一覧を直接読む。
   // 同じ1行 `const cur = load("tankmix:fields", []);` は pullSharedSync にも
   // 出てくるため、ファイル全体を対象にした検査は pushFieldsSync 側だけが
@@ -3113,202 +3015,6 @@ const sbAsync = async () => {
   const C = device(srv2, "C");
   await Promise.all([C.call({ type: "pull" }), C.call({ type: "pull" }), C.call({ type: "ping" })]);
   eq("SB送受 同時に呼んでも匿名ユーザーは1人", [...srv2.members].length, 1);
-  // ── スプレッドシートからの取り込み(v9.50) ──
-  const gj = {
-    ok: true,
-    fields: [{ id: 1, name: "田1", polygon: [[1, 2]], updatedAt: "2026-05-01T00:00:00Z", serverAt: "x", deleted: false }, { id: NaN, name: "壊れ" }],
-    works: [
-      { id: 11, workDate: "2026-06-01", fieldId: 1, status: "done", sprayedL: 30, reportedAt: "2026-06-01", reportedAtTime: "2026-06-01T03:00:00.000Z", serverAt: "x", deleted: false, chems: [] },
-      { id: 12, workDate: "", fieldId: 1, status: "planned" },
-      { id: 13, workDate: "", fieldId: 0, deleted: true }
-    ],
-    chems: [{ id: "スタークル", name: "スタークル", use: "insecticide", serverAt: "x", deleted: false }]
-  };
-  const gi = t.gasPullToSbItems(gj);
-  eq("取込 壊れたIDの圃場は入れない", gi.fields.map(f => f.id), [1]);
-  eq("取込 GASの時刻は外す", "serverAt" in gi.fields[0], false);
-  eq("取込 実績入力日時は時刻つきに戻す", gi.works[0].reportedAt, "2026-06-01T03:00:00.000Z");
-  eq("取込 reportedAtTime は外す", "reportedAtTime" in gi.works[0], false);
-  eq("取込 作業日の無い作業は入れず、削除の印は残す", gi.works.map(w => w.id), [11, 13]);
-  eq("取込 薬剤", gi.chems.map(c => c.id), ["スタークル"]);
-  eq("取込 空の応答でも落ちない", t.gasPullToSbItems({}), { fields: [], works: [], chems: [] });
-  // 取り込みを2回押しても二重に入らず、Supabaseで直された行は上書きしない
-  const srv3 = fakeSupabase();
-  const D = device(srv3, "D");
-  const r1 = await D.call({ type: "pushWorks", items: gi.works });
-  eq("取込 1回目は全部入る", [r1.ok, r1.conflicts, r1.same], [true, 0, 0]);
-  const r2 = await D.call({ type: "pushWorks", items: gi.works.filter(w => !w.deleted) });
-  eq("取込 2回目は送らない", [r2.ok, r2.same, r2.conflicts], [true, 1, 0]);
-  const E = device(srv3, "E");
-  await E.pull();
-  E.edit("11", { memo: "Supabaseで直した" }, "2026-06-02T00:00:00Z");
-  await E.push();
-  const F = device(srv3, "F");
-  const r3 = await F.call({ type: "pushWorks", items: gi.works.filter(w => !w.deleted) });
-  eq("取込 別の端末から押しても、Supabaseで直した行は残す", [r3.conflicts, srv3.tbl.works["T|11"].data.memo], [1, "Supabaseで直した"]);
-  // ── 並行運用: スプレッドシート → Supabase の写し(v9.52) ──
-  {
-    const srv5 = fakeSupabase();
-    const store5 = memStore();
-    const sb5 = t.makeSbBackend({ url: t.SB_URL, key: t.SB_KEY, fetchFn: srv5.fetchFn, store: store5, readLocal: () => new Map() });
-    // GAS(スプレッドシート)の中身。serverAt で since を絞る
-    let gasRows = {
-      fields: [{ id: 1, name: "田1", areaA: 10, updatedAt: "a1", serverAt: "2026-06-01T00:00:00Z" }],
-      works: [
-        { id: 11, workDate: "2026-06-01", fieldId: 1, status: "done", sprayedL: 8, reportedAt: "2026-06-01", reportedAtTime: "2026-06-01T05:00:00Z", updatedAt: "b1", serverAt: "2026-06-01T00:00:00Z" },
-        { id: 12, workDate: "2026-06-01", fieldId: 1, status: "planned", updatedAt: "b2", serverAt: "2026-06-01T00:00:00Z" },
-        { id: 13, deleted: true, updatedAt: "b3", serverAt: "2026-06-01T00:00:00Z" }
-      ],
-      chems: [{ id: "c1", name: "X", updatedAt: "c", serverAt: "2026-06-01T00:00:00Z" }]
-    };
-    let now5 = "2026-06-02T00:00:00Z", pulls = [];
-    const gasPull = async since => {
-      pulls.push(since);
-      const f = k => gasRows[k].filter(r => !since || r.serverAt > since);
-      return { ok: true, fields: f("fields"), works: f("works"), chems: f("chems"), plan: true, serverTime: now5 };
-    };
-    const run = full => t.runMirror({ sb: sb5, store: store5, team: "M", by: "x", deviceId: "dv", gasPull, full });
-    const m1 = await run(false);
-    eq("写し 最初は全部読む", pulls[0], "");
-    eq("写し 最初は消した行(Supabaseに無い)を除いて送る", [m1.ok, m1.full, m1.sent], [true, true, { fields: 1, works: 2, chems: 1 }]);
-    eq("写し 実績の日時は時刻つき", srv5.tbl.works["M|12"] && srv5.tbl.works["M|11"].data.reportedAt, "2026-06-01T05:00:00Z");
-    // 2回目は前回の印から。変わっていなければ送らない
-    const m2 = await run(false);
-    eq("写し 2回目は前回の続きから", [pulls[1], m2.sent.works + m2.sent.fields + m2.sent.chems], ["2026-06-02T00:00:00Z", 0]);
-    // Supabase を選んだ端末が書き換えていても、スプレッドシートで直した行は上書きする
-    const other = device(srv5, "S");
-    await other.call({ type: "pushWorks", team: "M", items: [{ id: 12, workDate: "2026-06-01", fieldId: 1, status: "planned", memo: "S", updatedAt: "z" }] });
-    gasRows.works[1] = { ...gasRows.works[1], memo: "GAS", updatedAt: "b2x", serverAt: "2026-06-02T01:00:00Z" };
-    gasRows.works[0] = { ...gasRows.works[0], deleted: true, serverAt: "2026-06-02T01:00:00Z" };
-    now5 = "2026-06-03T00:00:00Z";
-    const m3 = await run(false);
-    eq("写し スプレッドシートの変更は上書きで写す", [m3.sent.works, srv5.tbl.works["M|12"].data.memo], [2, "GAS"]);
-    eq("写し スプレッドシートで消した行は Supabase でも消す", srv5.tbl.works["M|11"].deleted, true);
-    // 突き合わせ: Supabase で直接書き換えられた行を見つける
-    const d = await sb5.call({ type: "dump", team: "M", by: "x", deviceId: "dv" });
-    const g = t.gasPullToSbItems(await gasPull(""));
-    const df0 = t.mirrorDiff(g, d.rows);
-    eq("突合 一致しているときは食い違い0", t.SB_MIRROR_KINDS.map(k => df0[k].todo.length), [0, 0, 0]);
-    eq("突合 件数は消したものを除く", [df0.works.gas, df0.works.sb, df0.fields.gas, df0.fields.sb], [1, 1, 1, 1]);
-    srv5.tbl.works["M|12"].data = { ...srv5.tbl.works["M|12"].data, memo: "手で" };
-    srv5.tbl.fields["M|2"] = { id: "2", rev: 999, deleted: false, data: { id: 2, name: "Supabaseだけ" } };
-    delete srv5.tbl.chems["M|c1"];
-    srv5.tbl.works["M|11"].deleted = false;
-    const d2 = await sb5.call({ type: "dump", team: "M", by: "x", deviceId: "dv" });
-    const df = t.mirrorDiff(g, d2.rows);
-    eq("突合 違う・足りない・消し残り・Supabaseだけ", [df.works.differ, df.chems.missing, df.works.gone, df.fields.extra], [["12"], ["c1"], ["11"], ["2"]]);
-    // 全部見直すと、違う行だけ送って一致する(Supabaseだけの行は消さない)
-    const m4 = await run(true);
-    eq("写し 全部見直しは違う行だけ送る", m4.sent, { fields: 0, works: 2, chems: 1 });
-    const df2 = t.mirrorDiff(g, (await sb5.call({ type: "dump", team: "M", by: "x", deviceId: "dv" })).rows);
-    eq("写し 見直したあとは一致", [t.SB_MIRROR_KINDS.map(k => df2[k].todo.length), df2.fields.extra], [[0, 0, 0], ["2"]]);
-    // 端末の同期の状態(sbstate)には触れない
-    eq("写し 同期の状態は作らない", store5.getItem("tankmix:sbstate"), null);
-    // 途中で止まったら印を進めない
-    const failSb = { call: async b => b.type === "forcePush" ? null : sb5.call(b) };
-    gasRows.fields[0] = { ...gasRows.fields[0], name: "田1改", serverAt: "2026-06-03T01:00:00Z" };
-    now5 = "2026-06-04T00:00:00Z";
-    const m5 = await t.runMirror({ sb: failSb, store: store5, team: "M", gasPull });
-    const m6 = await run(false);
-    eq("写し 失敗したら次回は同じところから", [m5.ok, pulls[pulls.length - 1], m6.sent.fields], [false, "2026-06-03T00:00:00Z", 1]);
-  }
-  // ── 切り替え(baseline)とスプレッドシートへの写し(v9.53) ──
-  {
-    const srv6 = fakeSupabase();
-    const office = device(srv6, "O");   // 既に Supabase を使っている端末
-    office.edit("w1", { memo: "初め" }, "2026-06-01T00:00:00Z");
-    office.edit("w2", { memo: "消す" }, "2026-06-01T00:00:00Z");
-    await office.push();
-    // 切り替える端末: 手元に、まだ送っていない w1 の編集がある
-    const sw = device(srv6, "W");
-    sw.local.set("w1", { id: "w1", workDate: "2026-06-01", fieldId: 1, status: "planned", chems: [], sprayedL: 0, by: "", memo: "切替前の編集", updatedAt: "2026-06-02T00:00:00Z", pushedAt: "2026-06-01T00:00:00Z" });
-    const bl = await sw.call({ type: "baseline" });
-    const st6 = JSON.parse(sw.store.getItem("tankmix:sbstate"));
-    eq("切替 今の中身を覚える", [bl.ok, st6.cursor > 0, !!st6.rows.works.w1, !!st6.rows.works.w2], [true, true, true, true]);
-    const pw = await sw.push();
-    eq("切替 まだ送っていなかった編集は重ならずに入る", [pw.conflicts, srv6.tbl.works["T|w1"].data.memo], [0, "切替前の編集"]);
-    // スプレッドシートへの写し
-    t.sheetMirrorSeed(sw.store, "T", bl.cursor, bl.rows);
-    const sent = [];
-    let gasOk = true;
-    const gasPush = async (type, items) => { if (!gasOk) return null; sent.push([type, items.map(x => [String(x.id), !!x.deleted, x.memo])]); return { ok: true }; };
-    const runS = () => t.runSheetMirror({ sb: { call: b => sw.call(b) }, store: sw.store, team: "T", gasPush });
-    const s1 = await runS();
-    eq("写し(シート) 切り替えたあとの変更だけ送る", [s1.ok, sent], [true, [["pushWorks", [["w1", false, "切替前の編集"]]]]]);
-    const s2 = await runS();
-    eq("写し(シート) 変わっていなければ送らない", [s2.sent.works, sent.length], [0, 1]);
-    // 他の端末の変更と削除も写す
-    office.edit("w3", { memo: "新しい" }, "2026-06-03T00:00:00Z");
-    await office.push();
-    await office.call({ type: "pushWorks", items: [{ id: "w2", deleted: true, updatedAt: "2026-06-03T00:00:00Z" }] });
-    gasOk = false;
-    const s3 = await runS();
-    gasOk = true;
-    const s4 = await runS();
-    const last = sent[sent.length - 1];
-    eq("写し(シート) 止まったら次回やり直す", [s3.ok, s4.ok, last[0], last[1].sort()], [false, true, "pushWorks", [["w2", true, "消す"], ["w3", false, "新しい"]]]);
-    eq("写し(シート) 位置が無ければ写さない", (await t.runSheetMirror({ sb: { call: b => sw.call(b) }, store: memStore(), team: "T", gasPush })).ok, false);
-  }
-  // ── 写し始めにスプレッドシートへ足りない分を送る(v9.54) ──
-  {
-    eq("日時 ISO はそのまま", t.editIso("2026-12-22T15:30:15.737Z"), "2026-12-22T15:30:15.737Z");
-    eq("日時 シートで Date の文字列に化けたものも揃える", t.editIso("Wed Sep 16 2026 12:18:52 GMT+0900 (日本標準時)"), "2026-09-16T03:18:52.000Z");
-    eq("日時 読めなければ空", [t.editIso("b2x"), t.editIso(""), t.editIso(null)], ["", "", ""]);
-    const row = (id, data, deleted) => ({ id: String(id), rev: 1, deleted: !!deleted, data });
-    eq("新旧 Supabase が新しい", t.sbRowNewer(row(1, { updatedAt: "2026-12-22T00:00:00Z" }), { updatedAt: "2026-12-21T00:00:00Z" }), true);
-    eq("新旧 同じか古ければ新しくない", [t.sbRowNewer(row(1, { updatedAt: "2026-12-21T00:00:00Z" }), { updatedAt: "2026-12-21T00:00:00Z" }), t.sbRowNewer(row(1, { updatedAt: "2026-12-20T00:00:00Z" }), { updatedAt: "2026-12-21T00:00:00Z" })], [false, false]);
-    eq("新旧 日時が読めなければ新しくない", t.sbRowNewer(row(1, { updatedAt: "x" }), { updatedAt: "2026-12-21T00:00:00Z" }), false);
-    const same = { id: 2, workDate: "2026-09-07", memo: "同じ", updatedAt: "2026-09-16T03:18:52.188Z" };
-    const gas = {
-      fields: [],
-      chems: [],
-      works: [
-        same,
-        { id: 3, workDate: "2026-09-07", memo: "シートが古い", updatedAt: "2026-09-01T00:00:00Z" },
-        { id: 4, workDate: "2026-09-07", memo: "シートが新しい", updatedAt: "2026-10-01T00:00:00Z" },
-        { id: 6, workDate: "2026-09-07", memo: "消す前", updatedAt: "2026-09-01T00:00:00Z" }
-      ]
-    };
-    const sbRows = {
-      fields: [row(9, { id: 9, name: "Supabaseだけの圃場", updatedAt: "2026-12-22T00:00:00Z" })],
-      chems: [],
-      works: [
-        row(1, { id: 1, workDate: "2026-12-23", memo: "Supabaseだけ", updatedAt: "2026-12-22T15:30:15.737Z" }),
-        row(2, { ...same }),
-        row(3, { id: 3, workDate: "2026-09-07", memo: "Supabaseで直した", updatedAt: "2026-12-01T00:00:00Z" }),
-        row(4, { id: 4, workDate: "2026-09-07", memo: "Supabaseが古い", updatedAt: "2026-09-02T00:00:00Z" }),
-        row(5, { id: 5, workDate: "2026-09-07", updatedAt: "2026-09-01T00:00:00Z" }, true),
-        row(6, { id: 6, workDate: "2026-09-07", memo: "消す前", updatedAt: "2026-12-02T00:00:00Z" }, true)
-      ]
-    };
-    const todo = t.sheetBackfillTodo(gas, sbRows);
-    eq("足りない分 シートに無い行・シートが古い行・後で消した行だけ", todo.works.map(x => [String(x.id), x.memo || "", !!x.deleted]), [["1", "Supabaseだけ", false], ["3", "Supabaseで直した", false], ["6", "消す前", true]]);
-    eq("足りない分 圃場も送る", todo.fields.map(x => x.name), ["Supabaseだけの圃場"]);
-    const sent = [];
-    let pushOk = true;
-    const bf = await t.runSheetBackfill({ sbRows, gasPull: async since => ({ ok: true, ...gas, since }), gasPush: async (type, items) => { if (!pushOk) return { ok: false, error: "auth" }; sent.push([type, items.length]); return { ok: true }; } });
-    eq("足りない分 送る", [bf.ok, bf.sent, sent], [true, { fields: 1, works: 3, chems: 0 }, [["pushFields", 1], ["pushWorks", 3]]]);
-    pushOk = false;
-    const bf2 = await t.runSheetBackfill({ sbRows, gasPull: async () => ({ ok: true, ...gas }), gasPush: async () => ({ ok: false, error: "auth" }) });
-    eq("足りない分 送れなければ失敗を返す", [bf2.ok, /共有パスワード/.test(bf2.error)], [false, true]);
-    const bf3 = await t.runSheetBackfill({ sbRows, gasPull: async () => null, gasPush: async () => ({ ok: true }) });
-    eq("足りない分 シートを読めなければ失敗", bf3.ok, false);
-    // 切り替えの全部見直しは、Supabase のほうが新しい行をシートの中身で戻さない
-    const srv7 = fakeSupabase();
-    const store7 = memStore();
-    const sb7 = t.makeSbBackend({ url: t.SB_URL, key: t.SB_KEY, fetchFn: srv7.fetchFn, store: store7, readLocal: () => new Map() });
-    const o7 = device(srv7, "S");
-    await o7.call({ type: "pushWorks", team: "N", items: [
-      { id: 21, workDate: "2026-09-07", fieldId: 1, status: "done", memo: "Supabaseで直した", updatedAt: "2026-12-22T00:00:00Z" },
-      { id: 22, workDate: "2026-09-07", fieldId: 1, status: "done", memo: "古い", updatedAt: "2026-09-01T00:00:00Z" }
-    ] });
-    const gas7 = { fields: [], chems: [], works: [
-      { id: 21, workDate: "2026-09-07", fieldId: 1, status: "done", memo: "シート", updatedAt: "2026-09-16T00:00:00Z", serverAt: "x" },
-      { id: 22, workDate: "2026-09-07", fieldId: 1, status: "done", memo: "シートが新しい", updatedAt: "2026-09-16T00:00:00Z", serverAt: "x" }
-    ] };
-    const m7 = await t.runMirror({ sb: sb7, store: store7, team: "N", by: "x", deviceId: "dv", full: true, gasPull: async () => ({ ok: true, ...gas7, serverTime: "t" }) });
-    eq("切替 Supabaseが新しい行は残し、シートが新しい行は写す", [m7.ok, m7.sent.works, srv7.tbl.works["N|21"].data.memo, srv7.tbl.works["N|22"].data.memo], [true, 1, "Supabaseで直した", "シートが新しい"]);
-  }
   // ── 防除記録の表とチーム切り替え(v9.51) ──
   const rr = t.recordRow({ workDate: "2026-06-01", reported: true, sprayedL: 30, reportAreaA: 20, chems: [{ name: "スタークル", ratio: 1000 }, { name: "" }], by: "藤本", fromTeam: true, reportMemo: "風弱" }, { name: "田1", crop: "米", areaA: 25 }, "自分");
   eq("表 1行の列", [rr.date, rr.field, rr.crop, rr.areaA, rr.chems, rr.sprayL, rr.by, rr.memo], ["2026-06-01", "田1", "米", 20, [{ name: "スタークル", ratio: "1000" }], 30, "藤本", "風弱"]);
