@@ -39,7 +39,7 @@ const EXPORTS = [
   "DUP_NEAR_RATIO", "DUP_NEAR_MIN_M", "DUP_AREA_RATIO",
   "computeMixDose",
   "recordFieldKey", "filterRecords", "summarizeRecords", "fmtChemAmount", "worksToCSV",
-  "SB_URL", "SB_KEY", "SB_REPORT_KEYS", "sbStable", "sbHash", "sbGroups", "sbTouch", "sbAdoptRow", "makeSbBackend", "gasPullToSbItems", "recordRow", "rememberRecordTeam", "runMirror", "mirrorDiff", "SB_MIRROR_KINDS", "runSheetMirror", "sheetMirrorSeed",
+  "SB_URL", "SB_KEY", "SB_REPORT_KEYS", "sbStable", "sbHash", "sbGroups", "sbTouch", "sbAdoptRow", "makeSbBackend", "gasPullToSbItems", "recordRow", "rememberRecordTeam", "runMirror", "mirrorDiff", "SB_MIRROR_KINDS", "runSheetMirror", "sheetMirrorSeed", "editIso", "sbRowNewer", "sheetBackfillTodo", "runSheetBackfill",
 ];
 
 // 末尾の描画開始行を差し替える。ここが変わったらテスト側も直すこと
@@ -3248,6 +3248,66 @@ const sbAsync = async () => {
     const last = sent[sent.length - 1];
     eq("写し(シート) 止まったら次回やり直す", [s3.ok, s4.ok, last[0], last[1].sort()], [false, true, "pushWorks", [["w2", true, "消す"], ["w3", false, "新しい"]]]);
     eq("写し(シート) 位置が無ければ写さない", (await t.runSheetMirror({ sb: { call: b => sw.call(b) }, store: memStore(), team: "T", gasPush })).ok, false);
+  }
+  // ── 写し始めにスプレッドシートへ足りない分を送る(v9.54) ──
+  {
+    eq("日時 ISO はそのまま", t.editIso("2026-12-22T15:30:15.737Z"), "2026-12-22T15:30:15.737Z");
+    eq("日時 シートで Date の文字列に化けたものも揃える", t.editIso("Wed Sep 16 2026 12:18:52 GMT+0900 (日本標準時)"), "2026-09-16T03:18:52.000Z");
+    eq("日時 読めなければ空", [t.editIso("b2x"), t.editIso(""), t.editIso(null)], ["", "", ""]);
+    const row = (id, data, deleted) => ({ id: String(id), rev: 1, deleted: !!deleted, data });
+    eq("新旧 Supabase が新しい", t.sbRowNewer(row(1, { updatedAt: "2026-12-22T00:00:00Z" }), { updatedAt: "2026-12-21T00:00:00Z" }), true);
+    eq("新旧 同じか古ければ新しくない", [t.sbRowNewer(row(1, { updatedAt: "2026-12-21T00:00:00Z" }), { updatedAt: "2026-12-21T00:00:00Z" }), t.sbRowNewer(row(1, { updatedAt: "2026-12-20T00:00:00Z" }), { updatedAt: "2026-12-21T00:00:00Z" })], [false, false]);
+    eq("新旧 日時が読めなければ新しくない", t.sbRowNewer(row(1, { updatedAt: "x" }), { updatedAt: "2026-12-21T00:00:00Z" }), false);
+    const same = { id: 2, workDate: "2026-09-07", memo: "同じ", updatedAt: "2026-09-16T03:18:52.188Z" };
+    const gas = {
+      fields: [],
+      chems: [],
+      works: [
+        same,
+        { id: 3, workDate: "2026-09-07", memo: "シートが古い", updatedAt: "2026-09-01T00:00:00Z" },
+        { id: 4, workDate: "2026-09-07", memo: "シートが新しい", updatedAt: "2026-10-01T00:00:00Z" },
+        { id: 6, workDate: "2026-09-07", memo: "消す前", updatedAt: "2026-09-01T00:00:00Z" }
+      ]
+    };
+    const sbRows = {
+      fields: [row(9, { id: 9, name: "Supabaseだけの圃場", updatedAt: "2026-12-22T00:00:00Z" })],
+      chems: [],
+      works: [
+        row(1, { id: 1, workDate: "2026-12-23", memo: "Supabaseだけ", updatedAt: "2026-12-22T15:30:15.737Z" }),
+        row(2, { ...same }),
+        row(3, { id: 3, workDate: "2026-09-07", memo: "Supabaseで直した", updatedAt: "2026-12-01T00:00:00Z" }),
+        row(4, { id: 4, workDate: "2026-09-07", memo: "Supabaseが古い", updatedAt: "2026-09-02T00:00:00Z" }),
+        row(5, { id: 5, workDate: "2026-09-07", updatedAt: "2026-09-01T00:00:00Z" }, true),
+        row(6, { id: 6, workDate: "2026-09-07", memo: "消す前", updatedAt: "2026-12-02T00:00:00Z" }, true)
+      ]
+    };
+    const todo = t.sheetBackfillTodo(gas, sbRows);
+    eq("足りない分 シートに無い行・シートが古い行・後で消した行だけ", todo.works.map(x => [String(x.id), x.memo || "", !!x.deleted]), [["1", "Supabaseだけ", false], ["3", "Supabaseで直した", false], ["6", "消す前", true]]);
+    eq("足りない分 圃場も送る", todo.fields.map(x => x.name), ["Supabaseだけの圃場"]);
+    const sent = [];
+    let pushOk = true;
+    const bf = await t.runSheetBackfill({ sbRows, gasPull: async since => ({ ok: true, ...gas, since }), gasPush: async (type, items) => { if (!pushOk) return { ok: false, error: "auth" }; sent.push([type, items.length]); return { ok: true }; } });
+    eq("足りない分 送る", [bf.ok, bf.sent, sent], [true, { fields: 1, works: 3, chems: 0 }, [["pushFields", 1], ["pushWorks", 3]]]);
+    pushOk = false;
+    const bf2 = await t.runSheetBackfill({ sbRows, gasPull: async () => ({ ok: true, ...gas }), gasPush: async () => ({ ok: false, error: "auth" }) });
+    eq("足りない分 送れなければ失敗を返す", [bf2.ok, /共有パスワード/.test(bf2.error)], [false, true]);
+    const bf3 = await t.runSheetBackfill({ sbRows, gasPull: async () => null, gasPush: async () => ({ ok: true }) });
+    eq("足りない分 シートを読めなければ失敗", bf3.ok, false);
+    // 切り替えの全部見直しは、Supabase のほうが新しい行をシートの中身で戻さない
+    const srv7 = fakeSupabase();
+    const store7 = memStore();
+    const sb7 = t.makeSbBackend({ url: t.SB_URL, key: t.SB_KEY, fetchFn: srv7.fetchFn, store: store7, readLocal: () => new Map() });
+    const o7 = device(srv7, "S");
+    await o7.call({ type: "pushWorks", team: "N", items: [
+      { id: 21, workDate: "2026-09-07", fieldId: 1, status: "done", memo: "Supabaseで直した", updatedAt: "2026-12-22T00:00:00Z" },
+      { id: 22, workDate: "2026-09-07", fieldId: 1, status: "done", memo: "古い", updatedAt: "2026-09-01T00:00:00Z" }
+    ] });
+    const gas7 = { fields: [], chems: [], works: [
+      { id: 21, workDate: "2026-09-07", fieldId: 1, status: "done", memo: "シート", updatedAt: "2026-09-16T00:00:00Z", serverAt: "x" },
+      { id: 22, workDate: "2026-09-07", fieldId: 1, status: "done", memo: "シートが新しい", updatedAt: "2026-09-16T00:00:00Z", serverAt: "x" }
+    ] };
+    const m7 = await t.runMirror({ sb: sb7, store: store7, team: "N", by: "x", deviceId: "dv", full: true, gasPull: async () => ({ ok: true, ...gas7, serverTime: "t" }) });
+    eq("切替 Supabaseが新しい行は残し、シートが新しい行は写す", [m7.ok, m7.sent.works, srv7.tbl.works["N|21"].data.memo, srv7.tbl.works["N|22"].data.memo], [true, 1, "Supabaseで直した", "シートが新しい"]);
   }
   // ── 防除記録の表とチーム切り替え(v9.51) ──
   const rr = t.recordRow({ workDate: "2026-06-01", reported: true, sprayedL: 30, reportAreaA: 20, chems: [{ name: "スタークル", ratio: 1000 }, { name: "" }], by: "藤本", fromTeam: true, reportMemo: "風弱" }, { name: "田1", crop: "米", areaA: 25 }, "自分");

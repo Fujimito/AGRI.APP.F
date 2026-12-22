@@ -15,7 +15,7 @@ const {
 
 // 表示用のアプリ版数。更新を配布するときは sw.js の CACHE_VERSION も同じ番号に上げる
 // (キャッシュが切り替わらないと、画面の版数だけ新しくなって中身が古いままになる)
-const APP_VERSION = "v9.53";
+const APP_VERSION = "v9.54";
 // GASのウェブアプリURLの形。ここから外れた先へ送ると、防除記録(圃場名・作物・
 // 薬剤・記録者名・圃場の緯度経度)が第三者のサーバーへ渡ってしまう。
 // ただし一致しないURLの保存を止めることはしない。Googleが将来URLの形を変えたとき、
@@ -1667,6 +1667,8 @@ async function runMirror(opt) {
     } catch (e) {/* 容量不足。次回は全部見直すだけ */}
   };
   const full = !!opt.full || !st.at;
+  // 全部見直すときの Supabase の行(種類ごと id → 行)。Supabase のほうが新しい行を上書きしないために使う
+  const sbById = {};
   if (full) {
     // Supabase に今ある中身を指紋にして覚え直す。違う行だけを送るため
     const d = await opt.sb.call({
@@ -1679,10 +1681,13 @@ async function runMirror(opt) {
     };
     SB_MIRROR_KINDS.forEach(kind => {
       const m = {};
+      const byId = new Map();
       (d.rows[kind] || []).forEach(row => {
         m[String(row.id)] = sbRowKey(row);
+        byId.set(String(row.id), row);
       });
       st.keys[kind] = m;
+      sbById[kind] = byId;
     });
   }
   const j = await opt.gasPull(full ? "" : st.at);
@@ -1700,9 +1705,16 @@ async function runMirror(opt) {
   for (const kind of SB_MIRROR_KINDS) {
     const keys = st.keys[kind];
     // 消した行で Supabase に無いものは、送らなくてよい
+    // Supabase のほうが新しく直されている行は送らない(v9.54)。
+    // 切り替えの全部見直しで、Supabase を選んだ端末の新しい編集を古いシートの中身で戻してしまうため。
+    // その行は、あとの runSheetBackfill がスプレッドシートへ送る
     const todo = items[kind].filter(it => {
       const k = sbMirrorKey(it);
       const cur = keys[String(it.id)];
+      if (sbById[kind]) {
+        const row = sbById[kind].get(String(it.id));
+        if (row && sbRowNewer(row, it)) return false;
+      }
       return cur !== k && !(k === "D" && cur === undefined && full);
     });
     for (let i = 0; i < todo.length; i += chunk) {
@@ -1849,6 +1861,84 @@ async function runSheetMirror(opt) {
   }
   st.cursor = Number(c.cursor) || st.cursor;
   saveSt();
+  return {
+    ok: true,
+    sent
+  };
+}
+// 編集日時(updatedAt)を比べられる形にする。
+// スプレッドシートを通ると Date の文字列("Wed Sep 16 2026 …")に化けていることがあるので ISO に揃える。
+// 読めなければ ""(どちらが新しいか分からない扱い)
+const editIso = v => {
+  const s = String(v == null ? "" : v).trim();
+  if (!s) return "";
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) return s;
+  const d = new Date(s);
+  return isNaN(d) ? "" : d.toISOString();
+};
+// Supabase の1行のほうが、スプレッドシートの1件より新しく直されているか
+const sbRowNewer = (row, it) => {
+  const a = editIso((row.data || {}).updatedAt),
+    b = editIso(it && it.updatedAt);
+  return !!a && !!b && a > b;
+};
+// 写し始め(切り替え・「スプレッドシートにも写す」をオン)のときに、
+// スプレッドシートに無い行・スプレッドシートのほうが古い行を送る(v9.54)。
+//   gas    … gasPullToSbItems の結果(スプレッドシートの全件)
+//   sbRows … Supabase の dump / baseline の rows
+// v9.53 は「写し始めの時点の Supabase はスプレッドシートと同じ」とみなしていた。
+// 実際は Supabase を選んだ端末(写しオフ)が書いた行がスプレッドシートに無いことがあり、
+// それが一度も送られないままになっていた(2026-12-23 に NCT で1件)
+function sheetBackfillTodo(gas, sbRows) {
+  const out = {};
+  SB_MIRROR_KINDS.forEach(kind => {
+    const g = new Map(((gas || {})[kind] || []).map(it => [String(it.id), it]));
+    const todo = [];
+    ((sbRows || {})[kind] || []).forEach(row => {
+      const id = String(row.id);
+      const it = g.get(id);
+      if (!it) {
+        if (row.deleted) return; // 消した行でスプレッドシートにも無いものは送らなくてよい
+      } else if (sbRowKey(row) === sbMirrorKey(it) || !sbRowNewer(row, it)) return;
+      const data = row.data || {};
+      const item = {
+        ...data,
+        id: data.id !== undefined && data.id !== null && data.id !== "" ? data.id : row.id
+      };
+      if (row.deleted) item.deleted = true;
+      todo.push(item);
+    });
+    out[kind] = todo;
+  });
+  return out;
+}
+//   opt.sbRows / opt.gasPull(since) / opt.gasPush(type, items) / opt.chunk
+async function runSheetBackfill(opt) {
+  const j = await opt.gasPull("");
+  if (!j || !j.ok) return {
+    ok: false,
+    error: j && j.error === "auth" ? "共有パスワードが違います" : j && j.error || "スプレッドシートを読めませんでした"
+  };
+  const todo = sheetBackfillTodo(gasPullToSbItems(j), opt.sbRows);
+  const sent = {
+      fields: 0,
+      works: 0,
+      chems: 0
+    },
+    chunk = opt.chunk || 200;
+  for (const kind of SB_MIRROR_KINDS) {
+    const list = todo[kind];
+    for (let i = 0; i < list.length; i += chunk) {
+      const part = list.slice(i, i + chunk);
+      const r = await opt.gasPush(SB_SHEET_TYPE[kind], part);
+      if (!r || !r.ok) return {
+        ok: false,
+        sent,
+        error: SB_MIRROR_LABEL[kind] + "をスプレッドシートに送れませんでした" + (r && r.error ? "(" + (r.error === "auth" ? "共有パスワードが違います" : r.error) + ")" : "(電波を確認してください)")
+      };
+      sent[kind] += part.length;
+    }
+  }
   return {
     ok: true,
     sent
@@ -2456,7 +2546,7 @@ function App() {
   // 農薬データ(IndexedDB)の状態。null = 未取り込み、{count, savedAt} = 取り込み済み
   const [chemDbInfo, setChemDbInfo] = useState(null);
   const [chemDbBusy, setChemDbBusy] = useState(false); // 取り込み中(ボタンの二重押し防止)
-  const [chemDbProgress, setChemDbProgress] = useState(""); // 例: "3/4 パート"
+  const [chemDbProgress, setChemDbProgress] = useState(""); // 例: "3/5 パート"
   const [areaUnitKey, setAreaUnitKeyState] = useState(() => localStorage.getItem("tankmix:areaunit") || "a");
   const [volUnitKey, setVolUnitKeyState] = useState(() => localStorage.getItem("tankmix:volunit") || "L");
   // 散布車の水タンク容量(L)。空欄にできるよう入力値は文字列のまま持ち、使う側で parseFloat する
@@ -3846,7 +3936,7 @@ function App() {
       return;
     }
     if (!(localStorage.getItem("tankmix:gasurl") || "").trim()) {
-      flash("GASの送信先URLがありません。「GAS(従来)」を選んでURLを入れてから、Supabaseに戻してください");
+      flash("GASの送信先URLがありません。「スプレッドシート(GAS)」の欄に入れてください");
       return;
     }
     const team = teamCode.trim();
@@ -3865,6 +3955,24 @@ function App() {
       flash("Supabaseを読めませんでした" + (d && d.error ? "(" + d.error + ")" : ""));
       return;
     }
+    flash("スプレッドシートに無い記録を送っています…");
+    const bf = await runSheetBackfill({
+      sbRows: d.rows,
+      gasPull: since => postGas({
+        type: "pull",
+        team,
+        since
+      }, 1),
+      gasPush: (type, items) => postGas({
+        type,
+        team,
+        items
+      }, 1)
+    });
+    if (!bf.ok) {
+      flash("スプレッドシートへ送れませんでした:" + bf.error + "(写しはオフのままです)");
+      return;
+    }
     let max = 0;
     SB_MIRROR_KINDS.forEach(k => (d.rows[k] || []).forEach(r => {
       if ((Number(r.rev) || 0) > max) max = Number(r.rev) || 0;
@@ -3872,7 +3980,8 @@ function App() {
     sheetMirrorSeed(localStorage, team, max, d.rows);
     setSheetOnState(true);
     localStorage.setItem("tankmix:sheetmirror", "on");
-    flash("✅ これからの変更をスプレッドシートにも写します");
+    const bn = bf.sent.fields + bf.sent.works + bf.sent.chems;
+    flash("✅ これからの変更をスプレッドシートにも写します" + (bn ? "(足りなかった" + bn + "件を送りました)" : ""));
   };
   // 受信・送信のついでに写す(裏で。待たない)。送り先によって向きが変わる
   const autoMirror = () => {
@@ -3894,7 +4003,7 @@ function App() {
   //   2. スプレッドシートの中身を全部 Supabase に写す(違う行だけ。runMirror の全部見直し)
   //   3. Supabase の今の中身を「この端末が知っている状態」として覚える(baseline)
   //      作業のまだ送っていない予定・実績は、切り替えたあとに Supabase へ送れば重ならない
-  //   4. スプレッドシートへの写しを、今の Supabase から始める
+  //   4. スプレッドシートに無い行・スプレッドシートのほうが古い行を送り、写しを今の Supabase から始める(v9.54)
   //   5. 送り先を Supabase にして受信する
   // どこかで止まったら、送り先は GAS のまま(何も切り替わらない)
   const switchToSupabase = async () => {
@@ -3915,7 +4024,7 @@ function App() {
     setSyncing(true);
     mirrorBusyRef.current = true;
     try {
-      flash("1/4 スプレッドシートと同期しています…");
+      flash("1/5 スプレッドシートと同期しています…");
       const okF = await pushFieldsSync({
         quiet: true
       });
@@ -3930,7 +4039,7 @@ function App() {
         flash("スプレッドシートと同期できませんでした。電波を確認して、もう一度押してください(送り先はGASのままです)");
         return;
       }
-      flash("2/4 Supabaseをスプレッドシートに揃えています…");
+      flash("2/5 Supabaseをスプレッドシートに揃えています…");
       const sb = getSb();
       const m = await runMirror({
         sb,
@@ -3949,7 +4058,7 @@ function App() {
         flash("Supabaseを揃えられませんでした:" + m.error + "(送り先はGASのままです)");
         return;
       }
-      flash("3/4 Supabaseの中身を確かめています…");
+      flash("3/5 Supabaseの中身を確かめています…");
       const b = await sb.call({
         type: "baseline",
         team,
@@ -3960,13 +4069,31 @@ function App() {
         flash("Supabaseを読めませんでした" + (b && b.error ? "(" + b.error + ")" : "") + "(送り先はGASのままです)");
         return;
       }
+      flash("4/5 スプレッドシートに無い記録を送っています…");
+      const bf = await runSheetBackfill({
+        sbRows: b.rows,
+        gasPull: since => postGas({
+          type: "pull",
+          team,
+          since
+        }, 1),
+        gasPush: (type, items) => postGas({
+          type,
+          team,
+          items
+        }, 1)
+      });
+      if (!bf.ok) {
+        flash("スプレッドシートへ送れませんでした:" + bf.error + "(送り先はGASのままです)");
+        return;
+      }
       sheetMirrorSeed(localStorage, team, b.cursor, b.rows);
       localStorage.setItem("tankmix:sheetmirror", "on");
       setSheetOnState(true);
       localStorage.setItem("tankmix:mirror", "off");
       setMirrorOnState(false);
       setBackend("supabase");
-      flash("4/4 Supabaseから受信しています…");
+      flash("5/5 Supabaseから受信しています…");
     } finally {
       mirrorBusyRef.current = false;
       setSyncing(false);
@@ -3982,7 +4109,7 @@ function App() {
     const url = (localStorage.getItem("tankmix:gasurl") || "").trim();
     const team = teamCode.trim();
     if (!url) {
-      flash("GASの送信先URLがありません。「GAS(従来)」を選んでURLを入れてから、Supabaseに戻して押してください");
+      flash("GASの送信先URLがありません。「スプレッドシート(GAS)」の欄に入れてから押してください");
       return;
     }
     if (!team) {
@@ -11332,86 +11459,13 @@ function SettingsTab(p) {
   // 農薬データの取り込み状態。例:「6,275件・2026-08-23 取り込み」
   const chemDbStatus = p.chemDbInfo ? Number(p.chemDbInfo.count || 0).toLocaleString() + "件・" + String(p.chemDbInfo.savedAt || "").slice(0, 10) + " 取り込み" : "未取り込み";
   // v9.48: 見出しだけの箱が11枚並んでいたので、罫線でつないだ1つの一覧にする
-  return /*#__PURE__*/React.createElement("div", {
+  return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
+    style: S.settingsGroupCap
+  }, "基本"), /*#__PURE__*/React.createElement("div", {
     className: "settings-list"
   }, /*#__PURE__*/React.createElement("section", {
     style: S.card
-  }, collapsibleHead("表示単位", openSec.unit, () => toggleSec("unit")), openSec.unit && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("label", {
-    style: {
-      ...S.areaField,
-      marginBottom: 14
-    }
-  }, /*#__PURE__*/React.createElement("span", {
-    style: S.smallLabel
-  }, "面積の単位"), /*#__PURE__*/React.createElement("select", {
-    value: p.areaUnitKey,
-    onChange: e => p.setAreaUnitKey(e.target.value),
-    style: S.unitSelect
-  }, AREA_UNITS.map(u => /*#__PURE__*/React.createElement("option", {
-    key: u.key,
-    value: u.key
-  }, u.label)))), /*#__PURE__*/React.createElement("label", {
-    style: S.areaField
-  }, /*#__PURE__*/React.createElement("span", {
-    style: S.smallLabel
-  }, "薬量・液量の単位"), /*#__PURE__*/React.createElement("select", {
-    value: p.volUnitKey,
-    onChange: e => p.setVolUnitKey(e.target.value),
-    style: S.unitSelect
-  }, VOL_UNITS.map(u => /*#__PURE__*/React.createElement("option", {
-    key: u.key,
-    value: u.key
-  }, u.label)))), /*#__PURE__*/React.createElement("p", {
-    style: S.note
-  }, "入力は面積=a、薬量=Lで行い、表示だけこの単位に変換されます。1反=10a、1町=100a、1ha=100a。"))), /*#__PURE__*/React.createElement("section", {
-    style: S.card
-  }, collapsibleHead("作物マスタ(圃場登録時に選べる作物)", openSec.crop, () => toggleSec("crop")), openSec.crop && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
-    style: {
-      display: "flex",
-      gap: 8
-    }
-  }, /*#__PURE__*/React.createElement("input", {
-    value: newCrop,
-    placeholder: "作物名を追加(例:キャベツ)",
-    onChange: e => setNewCrop(e.target.value),
-    style: {
-      ...S.fieldInput,
-      flex: 1
-    }
-  }), /*#__PURE__*/React.createElement("button", {
-    onClick: () => {
-      if (newCrop.trim()) {
-        p.addCrop(newCrop.trim());
-        setNewCrop("");
-      }
-    },
-    disabled: !newCrop.trim(),
-    style: {
-      ...S.smallPrimary,
-      opacity: newCrop.trim() ? 1 : 0.4
-    }
-  }, "追加")), p.crops.length === 0 && /*#__PURE__*/React.createElement("p", {
-    style: {
-      ...S.empty,
-      padding: "16px 8px"
-    }
-  }, "まだ作物がありません。よく使う作物を登録しておくと、圃場登録で選べます。"), /*#__PURE__*/React.createElement("div", {
-    style: {
-      display: "flex",
-      flexWrap: "wrap",
-      gap: 8,
-      marginTop: 12
-    }
-  }, p.crops.map(c => /*#__PURE__*/React.createElement("span", {
-    key: c,
-    style: S.cropChip
-  }, c, /*#__PURE__*/React.createElement("button", {
-    onClick: () => p.deleteCrop(c),
-    style: S.cropChipX,
-    "aria-label": "削除"
-  }, "✕")))))), /*#__PURE__*/React.createElement("section", {
-    style: S.card
-  }, collapsibleHead("送信・共有", openSec.send, () => toggleSec("send")), openSec.send && /*#__PURE__*/React.createElement(React.Fragment, null, secHead("０　共有の入切", true), /*#__PURE__*/React.createElement("div", {
+  }, collapsibleHead("共有とチーム", openSec.team, () => toggleSec("team")), openSec.team && /*#__PURE__*/React.createElement(React.Fragment, null, secHead("共有の入切", true), React.createElement("div", {
     style: {
       display: "flex",
       alignItems: "center",
@@ -11433,39 +11487,9 @@ function SettingsTab(p) {
       fontSize: 12,
       color: "#5b6b60"
     }
-  }, "画面右上のボタンと同じものです")), /*#__PURE__*/React.createElement("p", {
+  }, "画面右上のボタンと同じものです")), React.createElement("p", {
     style: S.note
-  }, "オフにすると、この端末は送りも受け取りもしません。記録は今までどおり端末に残り、オンに戻したときにまとめて送られます。アプリを閉じてもこの設定は残ります(常時つないでいる接続は無く、送るときだけ通信しているため、閉じても切断は起きません)。"), secHead("１　つなぎ先"), /*#__PURE__*/React.createElement("div", {
-    style: {
-      ...S.segWrap,
-      marginBottom: 8
-    },
-    role: "group",
-    "aria-label": "送信先の種類"
-  }, [["gas", "GAS(従来)"], ["supabase", "Supabase"]].map(v => /*#__PURE__*/React.createElement("button", {
-    key: v[0],
-    // GAS で使っていた端末が Supabase を押したときは、揃えてから切り替える
-    // (そのまま切り替えると、まだ送っていない編集が重なり扱いで消えることがある)
-    onClick: () => v[0] === "supabase" && p.backend !== "supabase" && (p.gasUrl || "").trim() ? p.switchToSupabase() : p.setBackend(v[0]),
-    "aria-pressed": p.backend === v[0],
-    style: {
-      ...S.seg,
-      ...(p.backend === v[0] ? S.segOn : {})
-    }
-  }, v[1]))), p.backend === "supabase" ? /*#__PURE__*/React.createElement("p", {
-    style: S.note
-  }, "Supabase(移行先のデータベース)へ送ります。つなぎ先は決まっているので、入れるのはチームコードだけです。この端末は初回に自動でログインし、チームコードのチームに参加します。同じチームの端末どうしで共有されます。移行が済むまでは、GASのスプレッドシートには書かれません。") : /*#__PURE__*/React.createElement("label", {
-    style: S.areaField
-  }, /*#__PURE__*/React.createElement("span", {
-    style: S.smallLabel
-  }, "送信先URL(Apps ScriptのウェブアプリURL)"), /*#__PURE__*/React.createElement("input", {
-    value: p.gasUrl,
-    onChange: e => p.setGasUrl(e.target.value),
-    placeholder: "https://script.google.com/macros/s/…/exec",
-    style: S.fieldInput,
-    inputMode: "url",
-    autoCapitalize: "off"
-  })), /*#__PURE__*/React.createElement("div", {
+  }, "オフにすると、この端末は送りも受け取りもしません。記録は今までどおり端末に残り、オンに戻したときにまとめて送られます。アプリを閉じてもこの設定は残ります(常時つないでいる接続は無く、送るときだけ通信しているため、閉じても切断は起きません)。"), secHead("記録者とチーム"), React.createElement("div", {
     style: {
       ...S.areaGrid,
       marginTop: 10
@@ -11503,12 +11527,105 @@ function SettingsTab(p) {
       lineHeight: 1.6,
       color: "#6B4E00"
     }
-  }, "⚠ チームコードを「" + p.teamCodeAtLoad + "」から変えています。前のチームで登録した圃場・作業・薬剤はこの端末に残ったままで、そのまま編集すると新しいチームへ送られます。持ち込みたくなければ、共有をオフにするか、対象の圃場を先に外してください。"))), !(p.backend === "supabase") && /*#__PURE__*/React.createElement("div", {
+  }, "⚠ チームコードを「" + p.teamCodeAtLoad + "」から変えています。前のチームで登録した圃場・作業・薬剤はこの端末に残ったままで、そのまま編集すると新しいチームへ送られます。持ち込みたくなければ、共有をオフにするか、対象の圃場を先に外してください。"))), /*#__PURE__*/React.createElement("p", {
+    style: S.note
+  }, "チームコードは、一緒に作業する端末で同じ文字列にします。大文字と小文字は区別されます。")))), /*#__PURE__*/React.createElement("div", {
+    style: S.settingsGroupCap
+  }, "データのやりとり"), /*#__PURE__*/React.createElement("div", {
+    className: "settings-list"
+  }, /*#__PURE__*/React.createElement("section", {
+    style: S.card
+  }, collapsibleHead("送り先と同期", openSec.send, () => toggleSec("send")), openSec.send && /*#__PURE__*/React.createElement(React.Fragment, null, secHead("送り先", true), React.createElement("div", {
+    style: {
+      ...S.segWrap,
+      marginBottom: 8
+    },
+    role: "group",
+    "aria-label": "送信先の種類"
+  }, [["gas", "GAS(従来)"], ["supabase", "Supabase"]].map(v => /*#__PURE__*/React.createElement("button", {
+    key: v[0],
+    // GAS で使っていた端末が Supabase を押したときは、揃えてから切り替える
+    // (そのまま切り替えると、まだ送っていない編集が重なり扱いで消えることがある)
+    onClick: () => v[0] === "supabase" && p.backend !== "supabase" && (p.gasUrl || "").trim() ? p.switchToSupabase() : p.setBackend(v[0]),
+    "aria-pressed": p.backend === v[0],
+    style: {
+      ...S.seg,
+      ...(p.backend === v[0] ? S.segOn : {})
+    }
+  }, v[1]))), p.backend === "supabase" && React.createElement("p", {
+    style: S.note
+  }, "Supabase(移行先のデータベース)へ送ります。つなぎ先は決まっているので、入れるのはチームコードだけです。この端末は初回に自動でログインし、チームコードのチームに参加します。同じチームの端末どうしで共有されます。スプレッドシートにも控えを残すには、下の「スプレッドシート(GAS)」で「スプレッドシートにも写す」をオンにします。"), p.backend !== "supabase" && /*#__PURE__*/React.createElement("p", {
+    style: S.note
+  }, "GAS(従来)は、下の「スプレッドシート(GAS)」の送信先URLへ送ります。Supabaseを押すと、記録を揃えてから切り替えます。"), React.createElement("button", {
+    onClick: p.testConnection,
+    style: {
+      ...S.secondaryBtn,
+      width: "100%",
+      marginTop: 12
+    }
+  }, "接続テスト"), secHead("圃場・薬剤の同期"), React.createElement("button", {
+    onClick: p.syncShared,
+    disabled: p.syncing,
+    style: {
+      ...S.secondaryBtn,
+      width: "100%"
+    }
+  }, "🔁 今すぐ同期する"), React.createElement("label", {
+    style: {
+      ...S.areaField,
+      marginTop: 12
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: S.smallLabel
+  }, "自動取得の間隔(作業タブ・地図タブを開いている間)"), /*#__PURE__*/React.createElement("select", {
+    value: p.pullSec,
+    onChange: e => p.setPullSec(e.target.value),
+    style: S.unitSelect
+  }, PULL_SEC_CHOICES.map(v => /*#__PURE__*/React.createElement("option", {
+    key: v,
+    value: v
+  }, PULL_SEC_LABELS[v])))), React.createElement("p", {
+    style: S.note
+  }, "短くするほど、他の端末の予定や進捗が早く手元に出ます。そのぶん、スプレッドシート側のスクリプトが回る回数は増えます(端末の台数だけ倍になります)。Apps Script の公式の上限は「1回の実行は最長6分」「同時実行は1ユーザー30まで」で、よく見る「90分/日(個人)・6時間/日(Workspace)」はトリガーの合計実行時間のことで、このアプリが使っているウェブアプリの呼び出しには当たりません。ウェブアプリの1日あたりの呼び出し回数の上限は、公式の表には載っていません(2026-08確認)。ただし制限が無いという意味ではなく、このアプリでは実測していません。まずは30秒で使ってみて、遅ければ短くしてください。画面を裏に回している間と、調合・設定タブを開いている間は取りに行きません。"), React.createElement("p", {
+    style: S.note
+  }, "圃場と薬剤は、登録・編集・削除した時点で自動的に送られます。このボタンは、圏外だったときの送り直しと、他の端末が入れた分を今すぐ受け取るためのものです。変わったものだけをやりとりするので、他の端末が足した圃場や薬剤を消しません。"), secHead("作業データの送り直し"), React.createElement("button", {
+    onClick: () => p.pushPlan(),
+    disabled: p.syncing,
+    style: {
+      ...S.secondaryBtn,
+      width: "100%",
+      marginBottom: 8
+    }
+  }, "📋 作業予定を送り直す"), React.createElement("button", {
+    onClick: () => p.pushResults(),
+    disabled: p.syncing,
+    style: {
+      ...S.secondaryBtn,
+      width: "100%"
+    }
+  }, "🚦 実績を送り直す"), React.createElement("p", {
+    style: S.note
+  }, "作業タブの送信ボタンを押す運用です(v9.38以降、自動では送りません)。ここは圏外だったときの送り直し用です。「作業予定」は登録した圃場(予定)を、「実績」は散布し終えた圃場を送ります。どちらも作業タブのボタンと中身は同じで、実績を受けたGAS側がスプレッドシートの「作業」と「防除記録」の両方に書きます。"), React.createElement("p", {
+    style: S.note
+  }, "共有・送信される内容は、圃場名・作物・面積・圃場の位置情報(地図で囲んだ緯度経度)・地区・薬剤・作業記録・記録者名と、この端末を区別するための端末ID(初回起動時に作られる意味のない文字列で、機種や電話番号とは無関係です)です。作業者の現在地は送信しません。送信先は、あなたが設定したGoogleスプレッドシートと、このアプリ用のSupabaseのデータベースだけで、このアプリの作者を含む第三者には送信されません。"))), /*#__PURE__*/React.createElement("section", {
+    style: S.card
+  }, collapsibleHead("スプレッドシート(GAS)", openSec.sheet, () => toggleSec("sheet")), openSec.sheet && /*#__PURE__*/React.createElement(React.Fragment, null, React.createElement("label", {
+    style: S.areaField
+  }, /*#__PURE__*/React.createElement("span", {
+    style: S.smallLabel
+  }, "送信先URL(Apps ScriptのウェブアプリURL)"), /*#__PURE__*/React.createElement("input", {
+    value: p.gasUrl,
+    onChange: e => p.setGasUrl(e.target.value),
+    placeholder: "https://script.google.com/macros/s/…/exec",
+    style: S.fieldInput,
+    inputMode: "url",
+    autoCapitalize: "off"
+  })), /*#__PURE__*/React.createElement("div", {
     style: {
       ...S.smallLabel,
       marginTop: 12
     }
-  }, "共有パスワード(GASのSHARED_SECRETと同じ文字列)"), !(p.backend === "supabase") && /*#__PURE__*/React.createElement("div", {
+  }, "共有パスワード(GASのSHARED_SECRETと同じ文字列)"), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       gap: 8,
@@ -11540,14 +11657,9 @@ function SettingsTab(p) {
     },
     title: showAuth ? "パスワードを隠す" : "パスワードを表示する",
     "aria-label": showAuth ? "パスワードを隠す" : "パスワードを表示する"
-  }, showAuth ? "🙈" : "👁")), /*#__PURE__*/React.createElement("button", {
-    onClick: p.testConnection,
-    style: {
-      ...S.secondaryBtn,
-      width: "100%",
-      marginTop: 12
-    }
-  }, "接続テスト"), p.backend !== "supabase" && /*#__PURE__*/React.createElement("div", {
+  }, showAuth ? "🙈" : "👁")), /*#__PURE__*/React.createElement("p", {
+    style: S.note
+  }, "共有パスワードはGAS側でスクリプトプロパティ SHARED_SECRET を設定しているときだけ使います。未設定なら空欄で動きますが、その場合はURLを知っている人なら誰でも書き込めます。送り先をSupabaseにした端末も、スプレッドシートへの写しにこのURLとパスワードを使います。"), p.backend !== "supabase" && /*#__PURE__*/React.createElement("div", {
     style: S.mirrorBox
   }, /*#__PURE__*/React.createElement("div", {
     style: {
@@ -11719,7 +11831,7 @@ function SettingsTab(p) {
       ...S.note,
       marginTop: 6
     }
-  }, "Supabaseに入った変更を、GASのスプレッドシート(作業・圃場・薬剤と防除記録)にも送ります。今シーズンはスプレッドシートを控えとして残すためのものです。オンにした時点から後の変更を写します。GASのURLと共有パスワードは、GASを選んでいたときの設定を使います。"), p.sheetOn && /*#__PURE__*/React.createElement("div", {
+  }, "Supabaseに入った変更を、GASのスプレッドシート(作業・圃場・薬剤と防除記録)にも送ります。今シーズンはスプレッドシートを控えとして残すためのものです。オンにすると、スプレッドシートに無い記録や古いままの記録をまず送り、そのあとの変更も写します。GASのURLと共有パスワードは、このカードの上の欄のものを使います。"), p.sheetOn && /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       alignItems: "center",
@@ -11751,7 +11863,9 @@ function SettingsTab(p) {
     }
   }, "📥 スプレッドシートの記録を取り込む"), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "GASのスプレッドシート(圃場マスタ・作業・薬剤マスタ)にある、このチームの記録をSupabaseへ写します。移行のときにチームで1台が1回押せば足ります。何度押しても二重には入りません。Supabaseで既に直された行は上書きしません。スプレッドシート側は書き換えないので、元の記録はそのまま残ります。「防除記録」シートは作業から作り直せるので写しません(Supabaseでは作業から台帳を出します)。")), !(p.backend === "supabase") && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
+  }, "GASのスプレッドシート(圃場マスタ・作業・薬剤マスタ)にある、このチームの記録をSupabaseへ写します。移行のときにチームで1台が1回押せば足ります。何度押しても二重には入りません。Supabaseで既に直された行は上書きしません。スプレッドシート側は書き換えないので、元の記録はそのまま残ります。「防除記録」シートは作業から作り直せるので写しません(Supabaseでは作業から台帳を出します)。")))), /*#__PURE__*/React.createElement("section", {
+    style: S.card
+  }, collapsibleHead("開発用・古い方式(通常は使いません)", openSec.dev, () => toggleSec("dev")), openSec.dev && /*#__PURE__*/React.createElement(React.Fragment, null, !(p.backend === "supabase") && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
     onClick: p.ledgerCheck,
     style: {
       ...S.smallSecondary,
@@ -11785,51 +11899,7 @@ function SettingsTab(p) {
     }
   }, "🧹 余分な行も消して作り直す(消す " + p.ledgerPlan.purgeable + ")"), ledgerPlanBlock(p.ledgerPlan), ledgerPlanBlock(p.ledgerDone), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "「台帳の照合」は、「防除記録」シートを「作業」シートから作り直せるかを見るためのものです(読むだけで、シートは書き換えません)。v9.15 で、端末が台帳へ別に送っていた仕組み(調合・実績・取り消しの個別送信)は既にやめてあります。台帳は進捗の送信(pushWorks)を受けたGAS側が直接書きます。ここは食い違いが出ていないかを確かめる開発用の道具として残しています。"), ledgerReportBlock(p.ledgerReport)), /*#__PURE__*/React.createElement("p", {
-    style: S.note
-  }, "チームコードは、一緒に作業する端末で同じ文字列にします。大文字と小文字は区別されます。" + (p.backend === "supabase" ? "" : "共有パスワードはGAS側でスクリプトプロパティ SHARED_SECRET を設定しているときだけ使います。未設定なら空欄で動きますが、その場合はURLを知っている人なら誰でも書き込めます。")), secHead("２　データ共有(圃場・薬剤)"), /*#__PURE__*/React.createElement("button", {
-    onClick: p.syncShared,
-    disabled: p.syncing,
-    style: {
-      ...S.secondaryBtn,
-      width: "100%"
-    }
-  }, "🔁 今すぐ同期する"), /*#__PURE__*/React.createElement("label", {
-    style: {
-      ...S.areaField,
-      marginTop: 12
-    }
-  }, /*#__PURE__*/React.createElement("span", {
-    style: S.smallLabel
-  }, "自動取得の間隔(作業タブ・地図タブを開いている間)"), /*#__PURE__*/React.createElement("select", {
-    value: p.pullSec,
-    onChange: e => p.setPullSec(e.target.value),
-    style: S.unitSelect
-  }, PULL_SEC_CHOICES.map(v => /*#__PURE__*/React.createElement("option", {
-    key: v,
-    value: v
-  }, PULL_SEC_LABELS[v])))), /*#__PURE__*/React.createElement("p", {
-    style: S.note
-  }, "短くするほど、他の端末の予定や進捗が早く手元に出ます。そのぶん、スプレッドシート側のスクリプトが回る回数は増えます(端末の台数だけ倍になります)。Apps Script の公式の上限は「1回の実行は最長6分」「同時実行は1ユーザー30まで」で、よく見る「90分/日(個人)・6時間/日(Workspace)」はトリガーの合計実行時間のことで、このアプリが使っているウェブアプリの呼び出しには当たりません。ウェブアプリの1日あたりの呼び出し回数の上限は、公式の表には載っていません(2026-08確認)。ただし制限が無いという意味ではなく、このアプリでは実測していません。まずは30秒で使ってみて、遅ければ短くしてください。画面を裏に回している間と、調合・設定タブを開いている間は取りに行きません。"), /*#__PURE__*/React.createElement("p", {
-    style: S.note
-  }, "圃場と薬剤は、登録・編集・削除した時点で自動的に送られます。このボタンは、圏外だったときの送り直しと、他の端末が入れた分を今すぐ受け取るためのものです。変わったものだけをやりとりするので、他の端末が足した圃場や薬剤を消しません。"), secHead("３　作業データの送信"), /*#__PURE__*/React.createElement("button", {
-    onClick: () => p.pushPlan(),
-    disabled: p.syncing,
-    style: {
-      ...S.secondaryBtn,
-      width: "100%",
-      marginBottom: 8
-    }
-  }, "📋 作業予定を送り直す"), /*#__PURE__*/React.createElement("button", {
-    onClick: () => p.pushResults(),
-    disabled: p.syncing,
-    style: {
-      ...S.secondaryBtn,
-      width: "100%"
-    }
-  }, "🚦 実績を送り直す"), /*#__PURE__*/React.createElement("p", {
-    style: S.note
-  }, "作業タブの送信ボタンを押す運用です(v9.38以降、自動では送りません)。ここは圏外だったときの送り直し用です。「作業予定」は登録した圃場(予定)を、「実績」は散布し終えた圃場を送ります。どちらも作業タブのボタンと中身は同じで、実績を受けたGAS側がスプレッドシートの「作業」と「防除記録」の両方に書きます。"), secHead("４　古い方式(通常は使いません)"), /*#__PURE__*/React.createElement("button", {
+  }, "「台帳の照合」は、「防除記録」シートを「作業」シートから作り直せるかを見るためのものです(読むだけで、シートは書き換えません)。v9.15 で、端末が台帳へ別に送っていた仕組み(調合・実績・取り消しの個別送信)は既にやめてあります。台帳は進捗の送信(pushWorks)を受けたGAS側が直接書きます。ここは食い違いが出ていないかを確かめる開発用の道具として残しています。"), ledgerReportBlock(p.ledgerReport)), secHead("古い方式", true), React.createElement("button", {
     onClick: () => setShowLegacy(v => !v),
     style: {
       ...S.smallSecondary,
@@ -11864,9 +11934,151 @@ function SettingsTab(p) {
     }
   }, "圃場・薬剤・作業リストを丸ごと入れ替える古い方式です。この端末の中身は置き換わり、他の端末があとから足したものは消えます。古い版の端末から移すときだけ使ってください。"), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "※ 対になっていた「☁↑ 端末→共有へ保存」は v8.99 で外しました。全データを1つのセル(上限 45,000文字)に入れる作りで、170圃場なら1日ぶんで 96,587文字になり、押しても必ず失敗しました。共有は上の「🔁 今すぐ同期する」で行います。")), /*#__PURE__*/React.createElement("p", {
+  }, "※ 対になっていた「☁↑ 端末→共有へ保存」は v8.99 で外しました。全データを1つのセル(上限 45,000文字)に入れる作りで、170圃場なら1日ぶんで 96,587文字になり、押しても必ず失敗しました。共有は上の「🔁 今すぐ同期する」で行います。"))))), /*#__PURE__*/React.createElement("div", {
+    style: S.settingsGroupCap
+  }, "記録・表示"), /*#__PURE__*/React.createElement("div", {
+    className: "settings-list"
+  }, React.createElement("section", {
+    style: S.card
+  }, collapsibleHead("表示単位", openSec.unit, () => toggleSec("unit")), openSec.unit && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("label", {
+    style: {
+      ...S.areaField,
+      marginBottom: 14
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: S.smallLabel
+  }, "面積の単位"), /*#__PURE__*/React.createElement("select", {
+    value: p.areaUnitKey,
+    onChange: e => p.setAreaUnitKey(e.target.value),
+    style: S.unitSelect
+  }, AREA_UNITS.map(u => /*#__PURE__*/React.createElement("option", {
+    key: u.key,
+    value: u.key
+  }, u.label)))), /*#__PURE__*/React.createElement("label", {
+    style: S.areaField
+  }, /*#__PURE__*/React.createElement("span", {
+    style: S.smallLabel
+  }, "薬量・液量の単位"), /*#__PURE__*/React.createElement("select", {
+    value: p.volUnitKey,
+    onChange: e => p.setVolUnitKey(e.target.value),
+    style: S.unitSelect
+  }, VOL_UNITS.map(u => /*#__PURE__*/React.createElement("option", {
+    key: u.key,
+    value: u.key
+  }, u.label)))), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "共有・送信される内容は、圃場名・作物・面積・圃場の位置情報(地図で囲んだ緯度経度)・地区・薬剤・作業記録・記録者名と、この端末を区別するための端末ID(初回起動時に作られる意味のない文字列で、機種や電話番号とは無関係です)です。作業者の現在地は送信しません。送信先はあなたが設定したGoogleスプレッドシートだけで、このアプリの作者を含む第三者には送信されません。"))), p.excluded && p.excluded.length > 0 && /*#__PURE__*/React.createElement("section", {
+  }, "入力は面積=a、薬量=Lで行い、表示だけこの単位に変換されます。1反=10a、1町=100a、1ha=100a。"))), React.createElement("section", {
+    style: S.card
+  }, collapsibleHead("作物マスタ(圃場登録時に選べる作物)", openSec.crop, () => toggleSec("crop")), openSec.crop && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 8
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    value: newCrop,
+    placeholder: "作物名を追加(例:キャベツ)",
+    onChange: e => setNewCrop(e.target.value),
+    style: {
+      ...S.fieldInput,
+      flex: 1
+    }
+  }), /*#__PURE__*/React.createElement("button", {
+    onClick: () => {
+      if (newCrop.trim()) {
+        p.addCrop(newCrop.trim());
+        setNewCrop("");
+      }
+    },
+    disabled: !newCrop.trim(),
+    style: {
+      ...S.smallPrimary,
+      opacity: newCrop.trim() ? 1 : 0.4
+    }
+  }, "追加")), p.crops.length === 0 && /*#__PURE__*/React.createElement("p", {
+    style: {
+      ...S.empty,
+      padding: "16px 8px"
+    }
+  }, "まだ作物がありません。よく使う作物を登録しておくと、圃場登録で選べます。"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      flexWrap: "wrap",
+      gap: 8,
+      marginTop: 12
+    }
+  }, p.crops.map(c => /*#__PURE__*/React.createElement("span", {
+    key: c,
+    style: S.cropChip
+  }, c, /*#__PURE__*/React.createElement("button", {
+    onClick: () => p.deleteCrop(c),
+    style: S.cropChipX,
+    "aria-label": "削除"
+  }, "✕")))))), React.createElement("section", {
+    style: S.card
+  }, collapsibleHead("散布タンク", openSec.tank, () => toggleSec("tank")), openSec.tank && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("label", {
+    style: S.areaField
+  }, /*#__PURE__*/React.createElement("span", {
+    style: S.smallLabel
+  }, "タンク容量(L)"), /*#__PURE__*/React.createElement("input", {
+    type: "number",
+    inputMode: "decimal",
+    min: "0",
+    step: "10",
+    value: p.tankCapacityL,
+    onChange: e => p.setTankCapacityL(e.target.value),
+    placeholder: "200",
+    style: S.fieldInput,
+    className: "num"
+  })), /*#__PURE__*/React.createElement("p", {
+    style: S.note
+  }, "散布車の水タンクの容量です。作業タブでこの日に回る圃場の予定薬液量を上から足していき、容量を超える手前に「⛽ ここで補給」の目印を出します。空欄や0にすると目印は出ず、累計だけを表示します。"))), React.createElement("section", {
+    style: S.card
+  }, collapsibleHead("農薬の使用回数", openSec.season, () => toggleSec("season")), openSec.season && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("label", {
+    style: S.areaField
+  }, /*#__PURE__*/React.createElement("span", {
+    style: S.smallLabel
+  }, "作期の開始日"), /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    value: p.seasonStart,
+    onChange: e => e.target.value && p.setSeasonStart(e.target.value),
+    style: S.fieldInput,
+    className: "num"
+  })), /*#__PURE__*/React.createElement("p", {
+    style: S.note
+  }, "この日以降の散布実績だけを農薬の使用回数として数えます。作期が変わったらこの日付を更新すると、カウントが0からやり直しになります(過去の記録は消えません)。使用回数の上限は薬剤ごとに「🧮薬剤登録・希釈計算」タブの「薬剤・プリセット」で登録できます。登録していない薬剤は既定の", CHEM_LIMIT_DEFAULT, "回で警告します。"))), React.createElement("section", {
+    style: S.card
+  }, collapsibleHead("農薬データ", openSec.chemdb, () => toggleSec("chemdb")), openSec.chemdb && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    style: S.smallLabel
+  }, "この端末の状態"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 6,
+      fontWeight: 700,
+      color: p.chemDbInfo ? "#166534" : "#92400e"
+    }
+  }, chemDbStatus), /*#__PURE__*/React.createElement("button", {
+    onClick: p.importChemDb,
+    disabled: p.chemDbBusy,
+    style: {
+      ...S.secondaryBtn,
+      width: "100%",
+      marginTop: 12,
+      opacity: p.chemDbBusy ? 0.6 : 1
+    }
+  }, p.chemDbBusy ? "取り込み中… " + (p.chemDbProgress || "") : "⬇ 農薬データを取り込む"), /*#__PURE__*/React.createElement("button", {
+    onClick: p.deleteChemDb,
+    disabled: p.chemDbBusy || !p.chemDbInfo,
+    style: {
+      ...S.smallSecondary,
+      width: "100%",
+      marginTop: 8,
+      padding: "13px 0",
+      opacity: p.chemDbBusy || !p.chemDbInfo ? 0.5 : 1
+    }
+  }, "🗑 取り込んだデータを削除"), /*#__PURE__*/React.createElement("p", {
+    style: S.note
+  }, "農薬の登録番号・名称・成分での検索に使うデータです。先に上の「送信・共有設定」で送信先URLと共有パスワードを設定してください。取り込みはあなたのGoogleドライブに置いた chemdb.json を、あなたのApps Script経由で受け取ります(設置手順はCode.gsの冒頭に書いてあります)。一度取り込めば、以降は圏外でも検索できます。"), /*#__PURE__*/React.createElement("p", {
+    style: S.note
+  }, "出典: 独立行政法人農林水産消費安全技術センター(FAMIC)「農薬登録情報ダウンロード」を加工して作成。農薬名は各社の商標または登録商標です。取り込んであるのは特定時点のデータで、登録情報は変わります。使用前に必ずラベルを確認してください。"))), p.excluded && p.excluded.length > 0 && /*#__PURE__*/React.createElement("section", {
     style: S.card
   }, collapsibleHead("この端末で外した圃場(" + p.excluded.length + "件)", openSec.excluded, () => toggleSec("excluded")), openSec.excluded && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("p", {
     style: S.note
@@ -11905,40 +12117,11 @@ function SettingsTab(p) {
       onClick: () => p.setExcluded(toggleExcluded(p.excluded, [id], false)),
       style: S.smallSecondary
     }, "戻す"));
-  })))), /*#__PURE__*/React.createElement("section", {
-    style: S.card
-  }, collapsibleHead("農薬データ", openSec.chemdb, () => toggleSec("chemdb")), openSec.chemdb && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
-    style: S.smallLabel
-  }, "この端末の状態"), /*#__PURE__*/React.createElement("div", {
-    style: {
-      marginTop: 6,
-      fontWeight: 700,
-      color: p.chemDbInfo ? "#166534" : "#92400e"
-    }
-  }, chemDbStatus), /*#__PURE__*/React.createElement("button", {
-    onClick: p.importChemDb,
-    disabled: p.chemDbBusy,
-    style: {
-      ...S.secondaryBtn,
-      width: "100%",
-      marginTop: 12,
-      opacity: p.chemDbBusy ? 0.6 : 1
-    }
-  }, p.chemDbBusy ? "取り込み中… " + (p.chemDbProgress || "") : "⬇ 農薬データを取り込む"), /*#__PURE__*/React.createElement("button", {
-    onClick: p.deleteChemDb,
-    disabled: p.chemDbBusy || !p.chemDbInfo,
-    style: {
-      ...S.smallSecondary,
-      width: "100%",
-      marginTop: 8,
-      padding: "13px 0",
-      opacity: p.chemDbBusy || !p.chemDbInfo ? 0.5 : 1
-    }
-  }, "🗑 取り込んだデータを削除"), /*#__PURE__*/React.createElement("p", {
-    style: S.note
-  }, "農薬の登録番号・名称・成分での検索に使うデータです。先に上の「送信・共有設定」で送信先URLと共有パスワードを設定してください。取り込みはあなたのGoogleドライブに置いた chemdb.json を、あなたのApps Script経由で受け取ります(設置手順はCode.gsの冒頭に書いてあります)。一度取り込めば、以降は圏外でも検索できます。"), /*#__PURE__*/React.createElement("p", {
-    style: S.note
-  }, "出典: 独立行政法人農林水産消費安全技術センター(FAMIC)「農薬登録情報ダウンロード」を加工して作成。農薬名は各社の商標または登録商標です。取り込んであるのは特定時点のデータで、登録情報は変わります。使用前に必ずラベルを確認してください。"))), /*#__PURE__*/React.createElement("section", {
+  }))))), /*#__PURE__*/React.createElement("div", {
+    style: S.settingsGroupCap
+  }, "地図"), /*#__PURE__*/React.createElement("div", {
+    className: "settings-list"
+  }, React.createElement("section", {
     style: S.card
   }, collapsibleHead("地図タブの設定", openSec.map, () => toggleSec("map")), openSec.map && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     style: S.smallLabel
@@ -12045,39 +12228,11 @@ function SettingsTab(p) {
     }
   }, "✓ 保存済み"), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "地図を指二本で回したいときだけ入れてください。Google Cloud Console の「マップの管理」でマップIDを新しく作り、種類に「ベクター」を選んで「ローテーション」にチェックを入れたものを貼り付けます(「チルト」は入っていても入っていなくても構いません。このチェックのとおりに効きます)(APIキーと同じプロジェクトで作ってください)。空のままなら今までどおりの地図で、回転はできません。※ 衛星写真をベクター地図で出したときの見え方はこちらでは未検証です。合わなければこの欄を空にして保存すれば戻ります。無料地図(国土地理院)側は回転に対応していません。")))), /*#__PURE__*/React.createElement("section", {
-    style: S.card
-  }, collapsibleHead("散布タンク", openSec.tank, () => toggleSec("tank")), openSec.tank && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("label", {
-    style: S.areaField
-  }, /*#__PURE__*/React.createElement("span", {
-    style: S.smallLabel
-  }, "タンク容量(L)"), /*#__PURE__*/React.createElement("input", {
-    type: "number",
-    inputMode: "decimal",
-    min: "0",
-    step: "10",
-    value: p.tankCapacityL,
-    onChange: e => p.setTankCapacityL(e.target.value),
-    placeholder: "200",
-    style: S.fieldInput,
-    className: "num"
-  })), /*#__PURE__*/React.createElement("p", {
-    style: S.note
-  }, "散布車の水タンクの容量です。作業タブでこの日に回る圃場の予定薬液量を上から足していき、容量を超える手前に「⛽ ここで補給」の目印を出します。空欄や0にすると目印は出ず、累計だけを表示します。"))), /*#__PURE__*/React.createElement("section", {
-    style: S.card
-  }, collapsibleHead("農薬の使用回数", openSec.season, () => toggleSec("season")), openSec.season && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("label", {
-    style: S.areaField
-  }, /*#__PURE__*/React.createElement("span", {
-    style: S.smallLabel
-  }, "作期の開始日"), /*#__PURE__*/React.createElement("input", {
-    type: "date",
-    value: p.seasonStart,
-    onChange: e => e.target.value && p.setSeasonStart(e.target.value),
-    style: S.fieldInput,
-    className: "num"
-  })), /*#__PURE__*/React.createElement("p", {
-    style: S.note
-  }, "この日以降の散布実績だけを農薬の使用回数として数えます。作期が変わったらこの日付を更新すると、カウントが0からやり直しになります(過去の記録は消えません)。使用回数の上限は薬剤ごとに「🧮薬剤登録・希釈計算」タブの「薬剤・プリセット」で登録できます。登録していない薬剤は既定の", CHEM_LIMIT_DEFAULT, "回で警告します。"))), /*#__PURE__*/React.createElement("section", {
+  }, "地図を指二本で回したいときだけ入れてください。Google Cloud Console の「マップの管理」でマップIDを新しく作り、種類に「ベクター」を選んで「ローテーション」にチェックを入れたものを貼り付けます(「チルト」は入っていても入っていなくても構いません。このチェックのとおりに効きます)(APIキーと同じプロジェクトで作ってください)。空のままなら今までどおりの地図で、回転はできません。※ 衛星写真をベクター地図で出したときの見え方はこちらでは未検証です。合わなければこの欄を空にして保存すれば戻ります。無料地図(国土地理院)側は回転に対応していません。"))))), /*#__PURE__*/React.createElement("div", {
+    style: S.settingsGroupCap
+  }, "その他"), /*#__PURE__*/React.createElement("div", {
+    className: "settings-list"
+  }, React.createElement("section", {
     style: S.card
   }, collapsibleHead("アプリの更新", openSec.update, () => toggleSec("update")), openSec.update && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     style: S.updateNow
@@ -12090,7 +12245,7 @@ function SettingsTab(p) {
     }
   }, "🔄 最新版に更新する"), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "通常は自動で最新版に切り替わりますが、スマホでいつまでも画面が変わらないときはこのボタンを押してください。保存されているデータ(圃場・作業記録・設定・APIキー)は消えません。電波のある場所で実行してください。押すと画面が再読み込みされます。"))), /*#__PURE__*/React.createElement("section", {
+  }, "通常は自動で最新版に切り替わりますが、スマホでいつまでも画面が変わらないときはこのボタンを押してください。保存されているデータ(圃場・作業記録・設定・APIキー)は消えません。電波のある場所で実行してください。押すと画面が再読み込みされます。"))), React.createElement("section", {
     style: S.card
   }, collapsibleHead("データ管理", openSec.data, () => toggleSec("data")), openSec.data && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
     onClick: p.eraseAllData,
@@ -12101,7 +12256,7 @@ function SettingsTab(p) {
     }
   }, "🗑 この端末のデータをすべて消去"), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "圃場・作業記録・APIキーなど、この端末に保存されているすべてのデータを削除します。端末を手放す・譲渡する前に実行してください。送信済みの記録はスプレッドシート側に残ります。この操作は取り消せません。誤タップ防止のため、確認ダイアログのあとに「消去」と入力する画面が出ます。"))), /*#__PURE__*/React.createElement("section", {
+  }, "圃場・作業記録・APIキーなど、この端末に保存されているすべてのデータを削除します。端末を手放す・譲渡する前に実行してください。送信済みの記録はスプレッドシート側に残ります。この操作は取り消せません。誤タップ防止のため、確認ダイアログのあとに「消去」と入力する画面が出ます。"))), React.createElement("section", {
     style: S.card
   }, collapsibleHead("使い方ガイド", openSec.guide, () => toggleSec("guide")), openSec.guide && [{
     title: "🧮 薬剤登録・希釈計算タブ(起動画面。以下「調合タブ」)",
@@ -12141,7 +12296,7 @@ function SettingsTab(p) {
       color: "#4a5a50",
       lineHeight: 1.7
     }
-  }, item.desc)))), /*#__PURE__*/React.createElement("section", {
+  }, item.desc)))), React.createElement("section", {
     style: S.card
   }, collapsibleHead("バージョン履歴", openSec.history, () => toggleSec("history")), openSec.history && [{
     ver: "v9.01",
@@ -12787,7 +12942,7 @@ function SettingsTab(p) {
         lineHeight: 1.8
       }
     }, n))));
-  })));
+  }))));
 }
 
 // ═══════════════════ 全画面で作図するときの操作バー ═══════════════════
@@ -15409,6 +15564,14 @@ const S = {
     padding: "24px 8px"
   },
   // 防除記録の表(v9.51)。横に長いので枠の中だけ横に流し、散布日の列は左に貼り付ける
+  // 設定タブの区切り見出し(基本・データのやりとり・記録・表示・地図・その他)(v9.54)
+  settingsGroupCap: {
+    fontSize: 12,
+    fontWeight: 800,
+    color: "#5B6B60",
+    letterSpacing: "0.04em",
+    margin: "18px 4px 6px"
+  },
   mirrorBox: {
     marginTop: 12,
     padding: "12px 12px 10px",
