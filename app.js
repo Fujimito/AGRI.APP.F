@@ -15,7 +15,7 @@ const {
 
 // 表示用のアプリ版数。更新を配布するときは sw.js の CACHE_VERSION も同じ番号に上げる
 // (キャッシュが切り替わらないと、画面の版数だけ新しくなって中身が古いままになる)
-const APP_VERSION = "v9.60";
+const APP_VERSION = "v9.61";
 // 地図ラベル(LeafletのTooltipはHTML文字列として解釈されるため、
 // 圃場名・作物名に記号が含まれてもタグとして実行されないようエスケープする)
 function escapeHtml(s) {
@@ -2981,14 +2981,17 @@ function App() {
     // 名前の照合は正規化してから。半角カナで打った名前が全角カナで登録された
     // マスタに当たらず、剤型・種類が引き継がれない取りこぼしを防ぐ
     const m = chemMaster.find(x => normalizeChemName(x.name) === normalizeChemName(name));
+    // 登録薬剤に無い名前は、名前から剤型を決める(v9.61。電卓に剤型の欄が無いため)。
+    // 決まらなければ液体(フロアブル)として扱う
     setChems(chems.map(c => c.id === id ? m ? {
       ...c,
       name,
-      form: m.form,
+      form: refineFormByName(m.name, m.form),
       use: m.use || c.use
     } : {
       ...c,
-      name
+      name,
+      form: guessFormByName(name) || "sc"
     } : c));
   };
   const addChem = () => setChems([...chems, newChem()]);
@@ -4471,7 +4474,7 @@ function CalcTab(p) {
       ...S.cardLabel,
       marginBottom: 0
     }
-  }, "薬剤(名前・剤型・希釈倍率)"), p.lastMix && p.lastMix.length > 0 && /*#__PURE__*/React.createElement("button", {
+  }, "薬剤(名前・希釈倍率)"), p.lastMix && p.lastMix.length > 0 && /*#__PURE__*/React.createElement("button", {
     onClick: p.loadLastMix,
     style: S.recallBtn
   }, "↩ 前回と同じ薬液")), dayChemBox(), /*#__PURE__*/React.createElement("datalist", {
@@ -4506,21 +4509,9 @@ function CalcTab(p) {
     disabled: p.chems.length <= 1,
     "aria-label": "削除"
   }, "✕")), /*#__PURE__*/React.createElement("div", {
-    // v9.60: 種類(殺菌剤・殺虫剤など)の選択はこの電卓では外した。計算に使わないため。
-    // 剤型は混ぜる順番と g / mL の出し分けに使うので残す
-    style: S.chemSelectRow
-  }, /*#__PURE__*/React.createElement("select", {
-    value: c.form,
-    onChange: e => p.update(c.id, "form", e.target.value),
-    style: {
-      ...S.formSelect,
-      flex: 1,
-      maxWidth: "none"
-    }
-  }, FORMS.map(f => /*#__PURE__*/React.createElement("option", {
-    key: f.key,
-    value: f.key
-  }, f.label)))), /*#__PURE__*/React.createElement("div", {
+    // v9.60 で種類、v9.61 で剤型の選択欄を外した。剤型は登録薬剤の値か、
+    // 薬剤名の「フロアブル」「顆粒水和剤」などから自動で決める(guessFormByName)。
+    // 決まった剤型は下の「→ 625 g」の単位と、調合結果の説明に出る
     style: S.chemBottom
   }, /*#__PURE__*/React.createElement("div", {
     style: S.inline
@@ -4611,7 +4602,14 @@ function CalcTab(p) {
   }, "L/10a")), /*#__PURE__*/React.createElement("div", {
     style: S.chemResult,
     className: "num"
-  }, c.valid && p.totalMl > 0 ? /*#__PURE__*/React.createElement("span", null, "→ ", /*#__PURE__*/React.createElement("strong", null, fmt(c.ml)), (agriAmountUnit(c.form) === "kg" ? " g" : " mL")) : /*#__PURE__*/React.createElement("span", {
+  }, c.valid && p.totalMl > 0 ? /*#__PURE__*/React.createElement("span", null, "→ ", /*#__PURE__*/React.createElement("strong", null, fmt(c.ml)), (agriAmountUnit(c.form) === "kg" ? " g" : " mL"), /*#__PURE__*/React.createElement("small", {
+    // 剤型は自動で決めるので(v9.61)、何として数えたかをここで見せる
+    style: {
+      marginLeft: 6,
+      color: "#6B7A66",
+      fontWeight: 600
+    }
+  }, "(", formLabel(c.form), ")")) : /*#__PURE__*/React.createElement("span", {
     style: {
       color: "#aab5ac"
     }
@@ -6797,6 +6795,15 @@ const agriAmountUnit = formKey => SOLID_FORM_KEYS.indexOf(formKey) >= 0 ? "kg" :
 // 実データでは 908件のうち 12件がこれにあたる。
 const DRY_FLOWABLE_RE = /ドライフロアブル|ＤＦ|DF/;
 const FLOWABLE_RE = /フロアブル|ゾル/;
+// 薬剤名から剤型を決める(v9.61)。調合電卓では剤型を選ばせないので、
+// 登録薬剤に無い名前はここで決める。判断できなければ null(呼び出し側で液体扱い)。
+// 並びに意味がある:「ドライフロアブル」をフロアブルより先に、「顆粒水溶剤」を水溶剤より先に見る
+const FORM_BY_NAME = [[/ドライフロアブル|DF|顆粒水和剤/, "wg"], [/顆粒水溶剤/, "sg"], [/水溶剤/, "sp"], [/フロアブル|ゾル/, "sc"], [/水和剤/, "wp"], [/マイクロエマルション|ME/, "me"], [/EW|エマルション/, "ew"], [/乳剤/, "ec"], [/液剤/, "sl"], [/油剤/, "oil"]];
+const guessFormByName = name => {
+  const n = String(name || "").normalize("NFKC");
+  const hit = FORM_BY_NAME.find(r => r[0].test(n));
+  return hit ? hit[1] : null;
+};
 const refineFormByName = (name, formKey) => {
   const n = String(name || "");
   if (formKey !== "wp" && formKey !== "sp") return formKey;
@@ -13902,11 +13909,7 @@ const S = {
     gap: 8,
     flexWrap: "wrap"
   },
-  chemSelectRow: {
-    display: "flex",
-    gap: 8,
-    marginBottom: 8
-  },
+
   dot: {
     width: 11,
     height: 11,

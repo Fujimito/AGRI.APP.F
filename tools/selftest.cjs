@@ -30,7 +30,7 @@ const EXPORTS = [
   "DRAW_HISTORY_MAX", "naviUrl", "fieldCenter",
   "shiftDate", "dateLabel", "newChem", "agriAmountUnit", "stripTrailingZeros",
   "agriNum", "normalizeChemName", "plannedLFromArea", "sprayVolumeL",
-  "doseFromRatio", "ratioFromDose", "refineFormByName",
+  "doseFromRatio", "ratioFromDose", "refineFormByName", "guessFormByName",
   "buildAgriGroups", "searchChemDb", "CHEM_SEARCH_LIMIT", "FIELD_COLOR",
   "syncFingerprint", "stampUpdated", "pendingOf", "isPending", "progressTargets", "PROGRESS_STATES", "PROGRESS_RANK",
   "PROGRESS_ORDER", "PROGRESS_CARRY_DAYS", "toMapStatus", "workIdFor", "foldProgress", "progressEntries", "serverOrphans", "progressMapDiff", "PROGRESS_DIFF_KEY", "daysBefore", "carryOverFieldIds", "pickWorkOfDay", "workBy", "outgoingBy", "labelByText", "labelSizeOf", "fieldLabelVisible", "LABEL_SIZE_BREAKS", "LABEL_FONT", "textEmWidth", "labelBoxOf", "fieldLabelBox", "thinLabels", "labelPriOf", "summarizeByRecorder", "keepLocalEdit", "geoWatch", "labelsVisible", "PROGRESS_LABEL_MIN_ZOOM", "FIELD_LABEL_MIN_ZOOM", "fieldDrawSig", "diffDraw", "geoHintFor",
@@ -2736,8 +2736,9 @@ eq("版数 app.js と sw.js が一致", swVer, t.APP_VERSION);
     src.includes("form: refineFormByName(c.name, c.form)"), true);
   eq("検索結果の行から渡すときも直す",
     src.includes("form: refineFormByName(chem.nm, chem.f)"), true);
+  // v9.61: 名前を打って登録薬剤に当たったときも直す(3か所目)
   eq("マスタから調合の行へ入れるときも直す",
-    (src.match(/form: refineFormByName\(m\.name, m\.form\)/g) || []).length, 2);
+    (src.match(/form: refineFormByName\(m\.name, m\.form\)/g) || []).length, 3);
 }
 
 // ── 混用投下量の計算(v9.43) ─────────────────────────────
@@ -3102,7 +3103,28 @@ sbAsync().then(finish, e => { fails.push("SB送受 例外 " + (e && e.stack || e
   const calcSrc = src.slice(cs, ce);
   eq("調合電卓に種類の選択欄が無い", calcSrc.includes('p.update(c.id, "use"'), false);
   eq("調合電卓の結果に種類を出さない", calcSrc.includes("useLabel(c.use)"), false);
-  eq("調合電卓の剤型の選択欄は残す", calcSrc.includes('p.update(c.id, "form"'), true);
   // 作業タブ②と登録薬剤の種類は残す
   eq("作業タブ②の種類の選択欄は残す", src.includes('p.updateDayChem(c.id, "use"'), true);
+}
+
+// ── v9.61: 調合電卓では剤型も選ばせず、登録薬剤か名前から決める ──────────
+{
+  const cs = src.indexOf("function CalcTab(p)"), ce = src.indexOf("function WorkTab(p)");
+  const calcSrc = src.slice(cs, ce);
+  eq("調合電卓に剤型の選択欄が無い", calcSrc.includes('p.update(c.id, "form"'), false);
+  eq("決まった剤型を量の横に出す", calcSrc.includes('"(", formLabel(c.form), ")"'), true);
+  eq("登録に無い名前は名前から剤型を決める", src.includes('form: guessFormByName(name) || "sc"'), true);
+}
+{
+  const g = t.guessFormByName;
+  eq("名前→剤型: スタークル顆粒水溶剤", g("スタークル顆粒水溶剤"), "sg");
+  eq("名前→剤型: ブラシンフロアブル", g("ブラシンフロアブル"), "sc");
+  eq("名前→剤型: ○○ドライフロアブル", g("ダコニールドライフロアブル"), "wg");
+  eq("名前→剤型: 全角ＤＦ", g("アミスターＤＦ"), "wg");
+  eq("名前→剤型: 顆粒水和剤", g("トップジンM顆粒水和剤"), "wg");
+  eq("名前→剤型: 水和剤", g("ベンレート水和剤"), "wp");
+  eq("名前→剤型: 水溶剤", g("ダントツ水溶剤"), "sp");
+  eq("名前→剤型: 乳剤", g("スミチオン乳剤"), "ec");
+  eq("名前→剤型: 液剤", g("アグリマイシン液剤"), "sl");
+  eq("名前→剤型: 分からない名前", g("スタークル"), null);
 }
