@@ -4831,7 +4831,21 @@ function TankViz({
 }
 
 // ═══════════════════ 作業・記録タブ ═══════════════════
+// 作業タブの入口。計算と操作は useWorkTab、画面は WorkTabOld が受け持つ
 function WorkTab(p) {
+  return React.createElement(WorkTabOld, p);
+}
+
+// 数字の入力をそろえる。全角も受け、数字と小数点以外を除き、2つ目以降の小数点も除く
+function normalizeNumText(v) {
+  const t = String(v == null ? "" : v).normalize("NFKC").replace(/[^0-9.]/g, "");
+  const i = t.indexOf(".");
+  return i < 0 ? t : t.slice(0, i + 1) + t.slice(i + 1).replace(/\./g, "");
+}
+
+// 作業タブの計算・保存・手順の判定。画面を持たない(v9.64)。
+// 画面を直すときに計算まで変わらないよう、描画から分けてある
+function useWorkTab(p) {
   const [query, setQuery] = useState("");
   // 地図の下の「作業リスト」を開いているか。
   // 既定は閉じておく。現場では地図だけ見ればよい。
@@ -4856,15 +4870,6 @@ function WorkTab(p) {
   // 実績入力済みの行は1行に畳む。開いている行のIDを1つだけ保持する
   const [openRowId, setOpenRowId] = useState(null);
   // 「未実施のみ表示」フィルタ
-  // 作業タブの表示切替。"list"=作業一覧 / "map"=進捗地図。
-  // 作業日と集計は両方で共通に出し、その下だけを差し替える。
-  // 選んだ表示は端末に残す(見たい側が人によって違うため)
-  // v8.73: 既定を進捗地図にした。現場で見たいのは「あと何枚か」で、
-  // それは地図の方が速い。一度切り替えればその端末に残る。
-  // v8.74: 作業一覧を別の表示としてはやめ、地図を常に主にした。
-  // 大きな集計タイルは一覧のときだけ出していたもの。
-  // 戻したくなったときのために形は残してある。
-  const workView = "map";
   // 作業タブの中の画面切替。"plan"=本日の予定(集計・準備・送信) / "field"=作業圃場(地図を最初から全画面)。
   // 「作業圃場」を押すと ProgressMapTab を全画面でマウントし、地図わきの ✕ で "plan" に戻る。
   // タブを離れると WorkTab ごと外れるので、戻ってきたときは既定の "plan" から始まる。
@@ -5018,6 +5023,162 @@ function WorkTab(p) {
       setPrepOpen(false);
     }
   };
+  // 上に出す「次はここ」。済んでいない手順を1つだけ出す(D)。
+  // 登録欄を開いている間の ①〜④ は、欄の中の「次はここ」と同じなので出さない
+  const sprayLeft = pendingDayList.length;
+  const guide = (() => {
+    const nf = n => n + "圃場";
+    // 散布まで済んだ日(過去の日など)は、準備の手順を問わない
+    if (dayList.length > 0 && sprayLeft === 0) {
+      if (resultPending > 0) return {
+        no: "⑥",
+        text: "実績が未送信です(" + resultPending + "件)",
+        acts: [["☁ 送信する", () => p.pushResults(), true]]
+      };
+      return {
+        no: "✓",
+        done: true,
+        text: "この日の作業はすべて送信済みです"
+      };
+    }
+    if (!prepOk.fields) return {
+      prep: true,
+      no: "①",
+      text: "この日に回る圃場を登録しましょう",
+      acts: [["圃場を選ぶ", () => openStepAt("fields"), true]]
+    };
+    if (!prepOk.chems) return {
+      prep: true,
+      no: "②",
+      text: "薬剤が未入力です",
+      acts: [["入力する", () => openStepAt("chems"), true]].concat(p.lastMix && p.lastMix.length > 0 ? [["↩ 前回と同じ", () => p.fillDayChems(p.lastMix)]] : [])
+    };
+    if (!prepOk.rate) return {
+      prep: true,
+      no: "③",
+      text: "投下量(L/10a)が未入力です(" + nf(pendingDayList.filter(w => !(parseFloat(w.plannedL) > 0)).length) + ")",
+      acts: [["入力する", () => openStepAt("rate"), true], ["使わない", () => setRateSkip(p.workDate)]]
+    };
+    if (!prepOk.share) return {
+      prep: true,
+      no: "④",
+      text: "予定をチームに共有しましょう(未共有 " + planPending + "件)",
+      acts: [["☁ 共有する", sharePlan, true]]
+    };
+    return {
+      no: "⑤",
+      text: "準備OK。作業圃場で散布済をつけます(あと" + nf(sprayLeft) + ")" + (resultPending > 0 ? "／実績の未送信 " + resultPending + "件" : ""),
+      acts: [["作業圃場を開く", () => setWorkScreen("field"), true]].concat(resultPending > 0 ? [["☁ 実績を送信", () => p.pushResults()]] : [])
+    };
+  })();
+  const openReport = w => {
+    const f = p.resolveWork(w);
+    setReportingId(w.id);
+    if (w.reported) {
+      // 修正:すでに保存されている実績値を復元してその場で編集する
+      const flights = Array.isArray(w.flights) && w.flights.length > 0 ? w.flights.map(v => String(v)) : [String(w.sprayedL || "")];
+      setRepFlights(flights);
+      setRepMemo(w.reportMemo || "");
+    } else {
+      // 初回入力は自動入力せず空欄から始める(誤入力・誤タップ防止)
+      setRepFlights([""]);
+      setRepMemo("");
+    }
+  };
+  const flightSum = repFlights.reduce((s, v) => s + (parseFloat(v) || 0), 0);
+  const setFlight = (i, v) => setRepFlights(repFlights.map((x, idx) => idx === i ? v : x));
+  const addFlight = () => setRepFlights([...repFlights, ""]);
+  const removeFlight = i => setRepFlights(repFlights.length > 1 ? repFlights.filter((_, idx) => idx !== i) : repFlights);
+  const sendReport = () => {
+    const flightsNum = repFlights.map(v => parseFloat(v) || 0);
+    p.submitReport(reportingId, {
+      sprayedL: flightSum,
+      flights: flightsNum,
+      memo: repMemo
+    });
+    setReportingId(null);
+    setRepFlights([""]);
+  };
+  const startEditField = w => {
+    const f = p.resolveWork(w);
+    const master = p.fields.find(x => x.id === w.fieldId);
+    if (!master) return;
+    setEditingFieldId(master.id);
+    setEf({
+      name: f.name,
+      crop: f.crop || "",
+      area: master.area || "",
+      areaA: String(f.areaA || "")
+    });
+  };
+  const saveEditField = () => {
+    if (!ef.name.trim()) return;
+    const cropName = ef.crop.trim();
+    if (cropName && p.addCrop) p.addCrop(cropName); // 入力された作物をマスタに自動登録
+    p.upsertField({
+      name: ef.name.trim(),
+      crop: cropName,
+      area: (ef.area || "").trim(),
+      areaA: parseFloat(ef.areaA) || ""
+    }, editingFieldId);
+    setEditingFieldId(null);
+  };
+  // 「圃場を選んで」追加するときの候補。検索が空なら登録済みの全圃場を出す
+  // (打たなくてもタップだけで追加できるように)
+  // 検索と地区の絞り込みは重ねがけできる(「大津地区の中から探す」ができるように)
+  // 絞り込んでいた地区が(圃場の編集で)なくなったら、絞り込みを解除した扱いにする。
+  // そうしないと候補が0件のまま、解除するボタンも消えて戻せなくなる
+  const activeZone = zoneFilter && (p.areas || []).indexOf(zoneFilter) >= 0 ? zoneFilter : "";
+  const results = (query.trim() ? p.fields.filter(f => f.name.includes(query.trim()) || (f.crop || "").includes(query.trim())) : p.fields).filter(f => !activeZone || (f.area || "").trim() === activeZone);
+  const orderInToday = fieldId => {
+    const idx = dayList.findIndex(w => w.fieldId === fieldId);
+    return idx >= 0 ? idx + 1 : 0;
+  };
+  // ポップアップ用:編集中の圃場・実績入力中の作業(元データが消えていたら閉じた扱い)
+  const editingField = editingFieldId != null ? p.fields.find(f => f.id === editingFieldId) : null;
+  const reportingWork = reportingId != null ? p.works.find(w => w.id === reportingId) : null;
+  return {
+    p,
+    query, setQuery, listOpen, setListOpen, reportingId, setReportingId, agriOpen, setAgriOpen, repFlights,
+    setRepFlights, repMemo, setRepMemo, editingFieldId, setEditingFieldId, ef, setEf, ratePerDay, setRatePerDay,
+    zoneFilter, setZoneFilter, dayChemsOpen, setDayChemsOpen, openRowId, setOpenRowId, workScreen,
+    setWorkScreen, prepOpen, setPrepOpen, pickForDay, setPickForDay, dayList, pendingDayList, dupNames,
+    needsRateWarning, history, pendingWorks, pending, planPending, resultPending, sumArea, recSummary,
+    exportSummaryCSV, sumLiters, reportedCount, restArea, restLiters, rateNum, rateTargets, rateSkipReported,
+    rateSkipNoArea, rateArea, rateTotal, bulkTargets, PREP_STEPS, openStep, setOpenStep, rateSkip,
+    setRateSkipState, setRateSkip, chemsReady, prepOk, nextPrep, curStep, scrollToStep, goNext, openStepAt,
+    sharePlan, sprayLeft, guide, openReport, flightSum, setFlight, addFlight, removeFlight, sendReport,
+    startEditField, saveEditField, activeZone, results, orderInToday, editingField, reportingWork
+  };
+}
+
+// 以前の画面(v9.63 まで)
+function WorkTabOld(p) {
+  const {
+    query, setQuery, setReportingId, agriOpen, setAgriOpen, repFlights, repMemo, setRepMemo, setEditingFieldId,
+    ef, setEf, ratePerDay, setRatePerDay, setZoneFilter, dayChemsOpen, setDayChemsOpen, workScreen,
+    setWorkScreen, prepOpen, setPrepOpen, pickForDay, setPickForDay, dayList, pendingDayList, dupNames,
+    needsRateWarning, history, planPending, resultPending, sumArea, recSummary, exportSummaryCSV, sumLiters,
+    reportedCount, restArea, restLiters, rateTargets, rateSkipReported, rateSkipNoArea, rateArea, rateTotal,
+    bulkTargets, setOpenStep, rateSkip, setRateSkip, chemsReady, prepOk, nextPrep, curStep, goNext, sharePlan,
+    guide, openReport, setFlight, addFlight, removeFlight, sendReport, saveEditField, activeZone, results,
+    orderInToday, editingField, reportingWork
+  } = useWorkTab(p);
+  // 作業タブの表示切替。"list"=作業一覧 / "map"=進捗地図。
+  // 作業日と集計は両方で共通に出し、その下だけを差し替える。
+  // 選んだ表示は端末に残す(見たい側が人によって違うため)
+  // v8.73: 既定を進捗地図にした。現場で見たいのは「あと何枚か」で、
+  // それは地図の方が速い。一度切り替えればその端末に残る。
+  // v8.74: 作業一覧を別の表示としてはやめ、地図を常に主にした。
+  // 大きな集計タイルは一覧のときだけ出していたもの。
+  // 戻したくなったときのために形は残してある。
+  const workView = "map";
+  // 一括削除:この日のリストを丸ごと空にする
+  const deleteAllToday = () => {
+    if (dayList.length === 0) return;
+    if (!confirm(dateLabel(p.workDate) + "の作業リスト" + dayList.length + "件をすべて外します。\n\n(圃場マスタには残ります。実績を入力済みの記録も消えます)\nこの操作は取り消せません。よろしいですか？")) return;
+    p.removeWorks(dayList.map(w => w.id));
+  };
   const stepCircle = (no, state) => React.createElement("span", {
     style: {
       ...S.stepNo,
@@ -5104,54 +5265,6 @@ function WorkTab(p) {
     }, "↩ 前回と同じ(", p.lastMix.map(c => (c.name || "無名") + " " + c.ratio + "倍").join("・"), ")");
     return null;
   };
-  // 上に出す「次はここ」。済んでいない手順を1つだけ出す(D)。
-  // 登録欄を開いている間の ①〜④ は、欄の中の「次はここ」と同じなので出さない
-  const sprayLeft = pendingDayList.length;
-  const guide = (() => {
-    const nf = n => n + "圃場";
-    // 散布まで済んだ日(過去の日など)は、準備の手順を問わない
-    if (dayList.length > 0 && sprayLeft === 0) {
-      if (resultPending > 0) return {
-        no: "⑥",
-        text: "実績が未送信です(" + resultPending + "件)",
-        acts: [["☁ 送信する", () => p.pushResults(), true]]
-      };
-      return {
-        no: "✓",
-        done: true,
-        text: "この日の作業はすべて送信済みです"
-      };
-    }
-    if (!prepOk.fields) return {
-      prep: true,
-      no: "①",
-      text: "この日に回る圃場を登録しましょう",
-      acts: [["圃場を選ぶ", () => openStepAt("fields"), true]]
-    };
-    if (!prepOk.chems) return {
-      prep: true,
-      no: "②",
-      text: "薬剤が未入力です",
-      acts: [["入力する", () => openStepAt("chems"), true]].concat(p.lastMix && p.lastMix.length > 0 ? [["↩ 前回と同じ", () => p.fillDayChems(p.lastMix)]] : [])
-    };
-    if (!prepOk.rate) return {
-      prep: true,
-      no: "③",
-      text: "投下量(L/10a)が未入力です(" + nf(pendingDayList.filter(w => !(parseFloat(w.plannedL) > 0)).length) + ")",
-      acts: [["入力する", () => openStepAt("rate"), true], ["使わない", () => setRateSkip(p.workDate)]]
-    };
-    if (!prepOk.share) return {
-      prep: true,
-      no: "④",
-      text: "予定をチームに共有しましょう(未共有 " + planPending + "件)",
-      acts: [["☁ 共有する", sharePlan, true]]
-    };
-    return {
-      no: "⑤",
-      text: "準備OK。作業圃場で散布済をつけます(あと" + nf(sprayLeft) + ")" + (resultPending > 0 ? "／実績の未送信 " + resultPending + "件" : ""),
-      acts: [["作業圃場を開く", () => setWorkScreen("field"), true]].concat(resultPending > 0 ? [["☁ 実績を送信", () => p.pushResults()]] : [])
-    };
-  })();
   const guideBanner = () => {
     if (guide.prep && prepOpen) return null;
     return React.createElement("div", {
@@ -5183,78 +5296,6 @@ function WorkTab(p) {
       }
     }, a[0]))));
   };
-  const openReport = w => {
-    const f = p.resolveWork(w);
-    setReportingId(w.id);
-    if (w.reported) {
-      // 修正:すでに保存されている実績値を復元してその場で編集する
-      const flights = Array.isArray(w.flights) && w.flights.length > 0 ? w.flights.map(v => String(v)) : [String(w.sprayedL || "")];
-      setRepFlights(flights);
-      setRepMemo(w.reportMemo || "");
-    } else {
-      // 初回入力は自動入力せず空欄から始める(誤入力・誤タップ防止)
-      setRepFlights([""]);
-      setRepMemo("");
-    }
-  };
-  const flightSum = repFlights.reduce((s, v) => s + (parseFloat(v) || 0), 0);
-  const setFlight = (i, v) => setRepFlights(repFlights.map((x, idx) => idx === i ? v : x));
-  const addFlight = () => setRepFlights([...repFlights, ""]);
-  const removeFlight = i => setRepFlights(repFlights.length > 1 ? repFlights.filter((_, idx) => idx !== i) : repFlights);
-  const sendReport = () => {
-    const flightsNum = repFlights.map(v => parseFloat(v) || 0);
-    p.submitReport(reportingId, {
-      sprayedL: flightSum,
-      flights: flightsNum,
-      memo: repMemo
-    });
-    setReportingId(null);
-    setRepFlights([""]);
-  };
-  // 一括削除:この日のリストを丸ごと空にする
-  const deleteAllToday = () => {
-    if (dayList.length === 0) return;
-    if (!confirm(dateLabel(p.workDate) + "の作業リスト" + dayList.length + "件をすべて外します。\n\n(圃場マスタには残ります。実績を入力済みの記録も消えます)\nこの操作は取り消せません。よろしいですか？")) return;
-    p.removeWorks(dayList.map(w => w.id));
-  };
-  const startEditField = w => {
-    const f = p.resolveWork(w);
-    const master = p.fields.find(x => x.id === w.fieldId);
-    if (!master) return;
-    setEditingFieldId(master.id);
-    setEf({
-      name: f.name,
-      crop: f.crop || "",
-      area: master.area || "",
-      areaA: String(f.areaA || "")
-    });
-  };
-  const saveEditField = () => {
-    if (!ef.name.trim()) return;
-    const cropName = ef.crop.trim();
-    if (cropName && p.addCrop) p.addCrop(cropName); // 入力された作物をマスタに自動登録
-    p.upsertField({
-      name: ef.name.trim(),
-      crop: cropName,
-      area: (ef.area || "").trim(),
-      areaA: parseFloat(ef.areaA) || ""
-    }, editingFieldId);
-    setEditingFieldId(null);
-  };
-  // 「圃場を選んで」追加するときの候補。検索が空なら登録済みの全圃場を出す
-  // (打たなくてもタップだけで追加できるように)
-  // 検索と地区の絞り込みは重ねがけできる(「大津地区の中から探す」ができるように)
-  // 絞り込んでいた地区が(圃場の編集で)なくなったら、絞り込みを解除した扱いにする。
-  // そうしないと候補が0件のまま、解除するボタンも消えて戻せなくなる
-  const activeZone = zoneFilter && (p.areas || []).indexOf(zoneFilter) >= 0 ? zoneFilter : "";
-  const results = (query.trim() ? p.fields.filter(f => f.name.includes(query.trim()) || (f.crop || "").includes(query.trim())) : p.fields).filter(f => !activeZone || (f.area || "").trim() === activeZone);
-  const orderInToday = fieldId => {
-    const idx = dayList.findIndex(w => w.fieldId === fieldId);
-    return idx >= 0 ? idx + 1 : 0;
-  };
-  // ポップアップ用:編集中の圃場・実績入力中の作業(元データが消えていたら閉じた扱い)
-  const editingField = editingFieldId != null ? p.fields.find(f => f.id === editingFieldId) : null;
-  const reportingWork = reportingId != null ? p.works.find(w => w.id === reportingId) : null;
   return /*#__PURE__*/React.createElement(React.Fragment, null, pickForDay && /*#__PURE__*/React.createElement(ChemPickModal, {
     chemMaster: p.chemMaster,
     onPick: m => {

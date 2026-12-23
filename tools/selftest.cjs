@@ -37,7 +37,7 @@ const EXPORTS = [
   "EXCLUDED_KEY", "normalizeExcluded", "applyExclusion", "toggleExcluded", "commonNamePrefix",
   "normalizeFieldName", "centerDistanceM", "duplicateFieldGroups", "equivRadiusM",
   "DUP_NEAR_RATIO", "DUP_NEAR_MIN_M", "DUP_AREA_RATIO",
-  "computeMixDose",
+  "computeMixDose", "normalizeNumText",
   "recordFieldKey", "filterRecords", "summarizeRecords", "fmtChemAmount", "worksToCSV",
   "SB_URL", "SB_KEY", "SB_REPORT_KEYS", "sbStable", "sbHash", "sbGroups", "sbTouch", "sbAdoptRow", "makeSbBackend", "recordRow", "rememberRecordTeam",
 ];
@@ -81,6 +81,9 @@ const near = (label, got, want, tol) => {
   if (typeof got === "number" && Math.abs(got - want) <= tol) pass++;
   else fails.push(label + "\n    期待 " + want + " ±" + tol + "\n    実際 " + got);
 };
+
+// ── 数字の入力の整え方(v9.64) ──────────────────────────
+eq("数字の整え方", ["０．８", "1.5.2", "8 L", "", null, "-3", ".5", 16].map(t.normalizeNumText), ["0.8", "1.52", "8", "", "", "3", ".5", "16"]);
 
 // ── 面積から薬液量(調合タブ・作業タブ共通) ──────────────
 eq("plannedL 100a×2L/10a", t.plannedLFromArea(100, 2), 20);
