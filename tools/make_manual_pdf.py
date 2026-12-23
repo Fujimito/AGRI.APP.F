@@ -1,6 +1,7 @@
 # 使い方・初期設定マニュアル(PDF)を作る。配布物ではない(生成スクリプト)。
 #
-#   python tools/make_manual_pdf.py
+#   node tools/manual_shots.cjs        (載せる画面を見本データで撮る)
+#   python tools/make_manual_pdf.py    (reportlab と fonttools が要る)
 #   → docs/マニュアル_使い方と初期設定.pdf
 #
 # フォントについて
@@ -12,8 +13,9 @@
 #   OFL は「そのフォントで作った文書」には制限を課さないため、PDF への埋め込みと
 #   その PDF の配布は可。フォントファイル自体はリポジトリに置かない。
 #
-# Windows 以外では、環境変数 MANUAL_FONT_REGULAR / MANUAL_FONT_BOLD に
-# Noto Sans JP(OFL)の 400 / 700 の TTF を指定して実行する。
+# Windows 以外では、環境変数 MANUAL_FONT_SRC に Noto Sans JP の可変フォント
+# (https://github.com/google/fonts/tree/main/ofl/notosansjp)を指定する。
+# 太さ固定版があるときは MANUAL_FONT_REGULAR / MANUAL_FONT_BOLD でもよい。
 
 import io
 import os
@@ -29,18 +31,21 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont as RLTTFont
-from reportlab.platypus import (BaseDocTemplate, Frame, KeepTogether, PageBreak,
+from reportlab.platypus import (BaseDocTemplate, Frame, Image, KeepTogether, PageBreak,
                                 PageTemplate, Paragraph, Spacer, Table, TableStyle)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "docs", "マニュアル_使い方と初期設定.pdf")
-FONT_SRC = r"C:\Windows\Fonts\NotoSansJP-VF.ttf"
+FONT_SRC = os.environ.get("MANUAL_FONT_SRC") or r"C:\Windows\Fonts\NotoSansJP-VF.ttf"
 BUILD = os.path.join(ROOT, "tools", "_fontcache")
+SHOTS = os.path.join(ROOT, "tools", "_manualshots")
 # Windows 以外では、太さ固定版の Noto Sans JP を環境変数で指定する
 FONT_REGULAR = os.environ.get("MANUAL_FONT_REGULAR")
 FONT_BOLD = os.environ.get("MANUAL_FONT_BOLD")
 
-APP_VERSION = "v9.62"
+# app.js の版をそのまま使う(版だけ古いまま残らないように)
+with open(os.path.join(ROOT, "app.js"), encoding="utf-8") as _f:
+    APP_VERSION = re.search(r'APP_VERSION = "(v[0-9.]+)"', _f.read()).group(1)
 
 GREEN = colors.HexColor("#2F6B45")
 GREEN_L = colors.HexColor("#EDF5EE")
@@ -208,6 +213,38 @@ def step(n, title, lines):
     return KeepTogether(t)
 
 
+def shot(name, caption, width=55):
+    """画面の写真と説明。幅は mm。説明は写真の上に置く。"""
+    path = os.path.join(SHOTS, name + ".png")
+    if not os.path.exists(path):
+        sys.exit("画面の写真がありません。先に node tools/manual_shots.cjs を実行してください: %s" % path)
+    img = Image(path)
+    img.drawHeight = width * mm * img.imageHeight / img.imageWidth
+    img.drawWidth = width * mm
+    frame = Table([[img]], colWidths=[width * mm])
+    frame.setStyle(TableStyle([
+        ("BOX", (0, 0), (-1, -1), 0.8, colors.HexColor("#9AA89E")),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+    ]))
+    return [Paragraph(clean(caption), ST["boxb"]), frame]
+
+
+def shots(columns):
+    """画面の写真を横に並べる。columns は列ごとの中身のリスト。"""
+    t = Table([columns], colWidths=[58 * mm] * len(columns), hAlign="CENTER")
+    t.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 1.5 * mm),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 1.5 * mm),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+    ]))
+    return t
+
+
 def grid(header, rows, widths):
     data = [[Paragraph(clean(c), ST["boxb"]) for c in header]]
     data += [[Paragraph(clean(c), ST["box"]) for c in r] for r in rows]
@@ -327,16 +364,33 @@ def build_story():
         "「圃場登録・圃場一覧」タブで「<b>圃場を囲む</b>」を押し、角を順にタップします。面積は自動で計算されます。",
         "名前などを入れて登録します。登録した圃場はチームに自動で共有されます。圏外やチームコードを入れる前に登録した分は、5章の方法で送ってください。"]))
     s.append(step(2, "作業予定をつくって共有する", [
-        "「作業予定・進捗確認」タブで作業日を選び、①圃場 ②薬剤 ③投下量 を入れます。",
-        "④の「<b>作業予定を共有</b>」を押すと、他の端末にも予定が届きます。"]))
+        "「作業予定・進捗確認」タブで作業日を選び、「<b>本日の作業圃場登録</b>」を開いて、①から④の順に進めます。",
+        "① 圃場：回る順に「<b>追加</b>」を押します。地区を選ぶと、まとめて追加できます。",
+        "② 薬剤：「前回と同じ薬液を使う」「登録薬剤から」「手入力で追加」のどれかで入れ、<b>希釈倍率をラベルと照らし合わせます</b>。",
+        "③ 投下量：10aあたりの量（L）を入れて「<b>面積から計算して次へ</b>」を押すと、圃場ごとの薬液量が出ます。小数点は「.」で入れます（「,」は桁区切りになります）。",
+        "④ 予定を共有：「<b>作業予定を共有</b>」を押すと、他の端末にも予定が届きます。"]))
+    s.append(shots([
+        shot("1-fields", "① 圃場を選ぶ（数値は見本）"),
+        shot("2-chems", "② 薬剤と倍率を入れる"),
+        shot("3-rate", "③ 投下量を入れる") + [Spacer(1, 3 * mm)] + shot("4-share", "④ 予定を共有する"),
+    ]))
+    s.append(note("同じ圃場を1日に2回撒くとき", [
+        "実績を入れた圃場には「<b>もう一度</b>」が出ます。午前と午後に分けて撒くときなど、同じ圃場をもう一度作業する日だけ使います。"], "blue"))
+    s.append(Spacer(1, 2 * mm))
     s.append(step(3, "調合する", [
         "「薬剤登録・希釈計算」タブで、タンク1杯分の水量と薬量を確認します。"
         "作業予定と薬剤が違うときは「○○の薬剤を使う」ボタンで読み込めます。"]))
     s.append(step(4, "散布しながら実績を入れる", [
-        "進捗地図の圃場をタップし、「<b>散布済にする</b>」か「<b>実績入力</b>」を押します。",
+        "「<b>作業圃場(地図)</b>」を押して地図を開き、圃場をタップして「<b>散布済にする</b>」か「<b>実績入力</b>」を押します。",
         "「散布済にする」は、<b>予定の散布量をそのまま実散布量として記録します</b>。"
-        "実際の量が違うときは「実績を直す」で直してください。",
-        "色の意味：緑＝実施済／赤＝未実施／青＝前日までに済／黄＝対象外。"]))
+        "量が違うときは、後から「実績を直す」で直してください。",
+        "何回かに分けて撒いたときは「フライトを追加」で1回ずつ入れます。合計は自動で出ます。",
+        "地図の色：緑＝実施済／赤＝未実施／青＝前日までに済／黄＝対象外。",
+        "残りの圃場数・面積・薬液量は「本日の予定」のいちばん上に出ます。"]))
+    s.append(shots([
+        shot("5-report", "実績の入力（地図の上に出ます）"),
+        shot("6-summary", "残りの確認（本日の予定）"),
+    ]))
     s.append(step(5, "実績を送信する", [
         "作業後、電波のある場所で「<b>実績を送信</b>」を押します。",
         "<b>作業予定と実績は自動では送られません。</b>未送信の件数が0になったことを確認してください。"]))
@@ -346,7 +400,7 @@ def build_story():
                "「<b>CSV</b>」で書き出し、「<b>印刷</b>」で紙やPDFにできます。"
                "別のチームコードを入れると、そのチームの記録を読み込んで表示できます（記録は端末に保存しませんが、入力したコードは選択肢に残ります）。"
                "0件のときはコードの打ち間違いを確かめてください。"))
-    s.append(P("アグリノートへの転記用の表示は、「作業予定・進捗確認」タブの下部「記録」欄にあります。"))
+    s.append(P("アグリノートへの転記用の表示は、「作業予定・進捗確認」タブのいちばん下「記録の書き出し」にあります。CSVと印刷もここからできます。"))
 
     s.append(PageBreak())
     s.append(P("5. 困ったとき", "h1"))
@@ -356,6 +410,7 @@ def build_story():
         ["送信できない", "電波があるか。チームコードが入っているか。記録は端末に残るので、後で押し直せます。"],
         ["画面が古いまま", "「設定」→「アプリの更新」→「最新版に更新する」。保存データは消えません。"],
         ["送り直したい", "「設定」→「詳しい設定を表示」→「同期と送り直し」。接続テストもここにあります。"],
+        ["作業タブの画面が使いにくい", "「設定」→「作業タブの画面」で「以前の画面」を選びます。その端末だけ切り替わり、記録は変わりません。"],
         ["現在地が出ない", "端末とブラウザの位置情報の許可を確認します。"],
         ["スプレッドシートに出ない", "写しは1時間ごとです。急ぐときは管理者が syncFromSupabase を実行します。"],
     ], [42, 132]))

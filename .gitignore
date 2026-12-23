@@ -10,6 +10,9 @@ chemdb.json
 # tools/make_manual_pdf.py が無ければ自動で作り直す。
 tools/_fontcache/
 
+# マニュアルPDFに載せる画面(tools/manual_shots.cjs が作る)
+tools/_manualshots/
+
 # Python の中間ファイル
 tools/__pycache__/
 

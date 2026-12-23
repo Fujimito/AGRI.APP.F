@@ -47,7 +47,7 @@ flowchart TD
 | `tools/uitest.cjs` | ブラウザでの通し試験(Playwright が必要) |
 | `tools/gastest.cjs` / `tools/gasharness.cjs` | `Code.gs` の自己テスト |
 | `tools/update_chemdb.py` | 農薬データ `chemdb.json` の生成 |
-| `tools/make_manual_pdf.py` | マニュアルPDFの生成 |
+| `tools/make_manual_pdf.py` / `tools/manual_shots.cjs` | マニュアルPDFの生成 / 載せる画面の撮影 |
 | `LICENSE` / `THIRD-PARTY-LICENSES.md` | 利用条件、同梱物のライセンス(配布時は必須) |
 
 ## 更新のしかた
