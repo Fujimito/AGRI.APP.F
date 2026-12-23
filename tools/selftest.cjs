@@ -2026,6 +2026,13 @@ eq("薬剤検索 空文字は呼び出し側で弾く前提", t.searchChemDb(db,
   const g = { console, requestAnimationFrame: () => 0, cancelAnimationFrame: () => {}, setTimeout, clearTimeout, queueMicrotask, TextEncoder, performance, MessageChannel, Intl, URL };
   g.window = g.globalThis = g.self = g;
   vm.createContext(g);
+  // iOS 15 で止まった iPhone 7 などでも読めること。読めないと白い画面のまま開かなくなる。
+  // 作るときの対象(build.mjs の target)と、読み込み時に使う新しい関数の両方を見る
+  eq("古い端末が読めない書き方を含まない", /static\s*\{/.test(js), false);
+  vm.runInContext("delete Object.hasOwn; delete Array.prototype.at; delete String.prototype.at; delete Array.prototype.findLast; delete Array.prototype.toSorted; delete globalThis.structuredClone;", g);
+  let loadError = null;
+  try { vm.runInContext(js, g, { filename: "astryx.bundle.js" }); } catch (e) { loadError = e.message; }
+  eq("新しい関数が無くても読み込める", loadError, null);
   vm.runInContext(js, g, { filename: "astryx.bundle.js" });
   eq("React の版", g.React && g.React.version, "19.3.1");
   eq("描画の入口", ["createRoot", "flushSync"].map(k => typeof g.ReactDOM[k]), ["function", "function"]);
@@ -2045,8 +2052,11 @@ eq("版数 app.js と sw.js が一致", swVer, t.APP_VERSION);
   const root = f => path.join(__dirname, "..", f);
   const html = fs.readFileSync(root("index.html"), "utf8");
   const core = [...sw.match(/const CORE_ASSETS = \[([\s\S]*?)\];/)[1].matchAll(/^\s*"(\.\/[^"]*)"/gm)].map(m => m[1]);
-  // 行頭のタグだけを見る(読めなかったときの予備は document.write の中にある)
-  const used = [...html.matchAll(/^<script src="([^"]+)"|^<link rel="stylesheet" href="([^"]+)"/gm)].map(m => m[1] || m[2]);
+  // 以前の React は、v9.62 の控えに残っているものを使うだけなので除く
+  const used = [...html.matchAll(/<script src="([^"]+)"|<link rel="stylesheet" href="([^"]+)"/g)].map(m => m[1] || m[2])
+    .filter(f => !/react(-dom)?\.production/.test(f));
+  // sw.js は取り込むときにこの印を見て、古い index.html が混ざっていないかを確かめる
+  eq("index.html の版の印が同じ", (html.match(/<meta name="app-version" content="([^"]+)"/) || [])[1], t.APP_VERSION);
   eq("index.html が読むファイルを拾えている", used.length >= 4, true);
   eq("index.html が読むファイルは全部控える", used.filter(f => !core.includes(f)), []);
   eq("控えの一覧のファイルが実在する", core.filter(f => !fs.existsSync(root(f))), []);

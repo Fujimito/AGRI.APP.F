@@ -53,7 +53,7 @@ flowchart TD
 ## 更新のしかた
 
 1. 変更する
-2. アプリを変えたときは、`app.js` の `APP_VERSION` と `sw.js` の `CACHE_VERSION` を同じ番号に上げる(上げないと利用者の端末に届かない)
+2. アプリを変えたときは、`app.js` の `APP_VERSION`、`sw.js` の `CACHE_VERSION`、`index.html` の `app-version` を同じ番号に上げる(上げないと利用者の端末に届かない。番号が違うと自己テストが失敗する)
 3. テストを流し、すべて成功することを確かめる
 
 ```bash

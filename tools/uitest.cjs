@@ -45,12 +45,16 @@ const SAMPLE = {
 
 // リポジトリ(または dir)を配る一時サーバー。dir を差し替えると更新の公開を真似できる
 async function serve(dir) {
-  const state = { dir, down: false, blocked: [] };
+  // blocked: 取得に失敗する / hang: 応答が返らない(とても遅い電波) / stale: 別フォルダの古い中身を返す(配信側の控え)
+  const state = { dir, down: false, blocked: [], hang: [], stale: {} };
   const srv = http.createServer((q, r) => {
     const u = decodeURIComponent(q.url.split("?")[0]);
     if (state.down || state.blocked.some(b => u.endsWith(b))) return q.socket.destroy();
-    const f = path.join(state.dir, u === "/" ? "index.html" : u);
-    if (!f.startsWith(state.dir) || !fs.existsSync(f)) { r.writeHead(404); return r.end(); }
+    if (state.hang.some(b => u.endsWith(b))) return;
+    const name = u === "/" ? "/index.html" : u;
+    const base = state.stale[name.slice(1)] || state.dir;
+    const f = path.join(base, name);
+    if (!f.startsWith(base) || !fs.existsSync(f)) { r.writeHead(404); return r.end(); }
     r.writeHead(200, { "content-type": TYPES[path.extname(f)] || "application/octet-stream", "cache-control": "no-store" });
     r.end(fs.readFileSync(f));
   });
@@ -159,22 +163,22 @@ const TESTS = {
     const work = { id: "ui-w1", date: "2026-08-01", fieldId: "ui-f1", snapshot: { name: "見本1号田", crop: "水稲", areaA: 54.29 },
       chems: [], plannedL: 4.34, sprayedL: 4.3, done: true, reported: true };
     const storage = { ...SAMPLE, "tankmix:works": JSON.stringify([work]) };
-    const run = async (label, from, to, blocked, want) => {
+    const run = async (label, from, to, trouble, want, after) => {
       const a = await openApp({ dir: from, storage, sw: true });
-      const reload = async () => { await a.page.reload().catch(() => {}); await a.page.waitForLoadState("load").catch(() => {}); };
+      const reload = async () => { await a.page.reload({ timeout: 6000 }).catch(() => {}); };
       await a.page.evaluate(() => navigator.serviceWorker.ready);
       await reload();
       await a.page.locator(".app-tabbar").waitFor();
-      a.server.blocked = blocked;
+      Object.assign(a.server, trouble);
       a.server.dir = to;
       await reload();
       // 裏での取り直しと、更新後の自動の再読み込みが終わるまで待つ
       await a.page.waitForTimeout(3000);
-      a.server.down = true;
+      if (after) await after(a, reload); else a.server.down = true;
       a.errors.length = 0;
       await reload();
       const opened = await a.page.locator(".app-tabbar").waitFor({ timeout: 5000 }).then(() => true, () => false);
-      check(label + ": 圏外で開く", opened, true);
+      check(label + ": 開く", opened, true);
       if (opened) {
         check(label + ": 版", (await a.page.locator("body").innerText()).match(/v9\.\d+/)?.[0], want);
         check(label + ": 記録が残る", (await a.read("tankmix:works")).map(w => [w.id, w.sprayedL]), [["ui-w1", 4.3]]);
@@ -191,15 +195,27 @@ const TESTS = {
       return mixed;
     };
     const old = appCopy(OLD), cur = appCopy(), next = appCopy();
-    for (const f of ["app.js", "sw.js"]) {
+    for (const f of ["app.js", "sw.js", "index.html"]) {
       const p = path.join(next, f);
       fs.writeFileSync(p, fs.readFileSync(p, "utf8").replaceAll(now, "v9.999"));
     }
-    const [, , mixed] = await Promise.all([
-      run("v9.62 から、更新が完了", old, cur, [], now),
-      run("v9.62 から、部品だけ届かない", old, cur, ["astryx.bundle.js"], now),
-      run("次の版へ、途中で切れた", cur, next, ["leaflet.js"], now),
-      run("次の版へ、更新が完了", cur, next, [], "v9.999")
+    const [, , , mixed] = await Promise.all([
+      run("v9.62 から、更新が完了", old, cur, {}, now),
+      run("v9.62 から、部品だけ届かない", old, cur, { blocked: ["astryx.bundle.js"] }, now),
+      run("v9.62 から、部品の応答が返らない", old, cur, { hang: ["astryx.bundle.js"] }, now, async () => {}),
+      run("次の版へ、途中で切れた", cur, next, { blocked: ["leaflet.js"] }, now),
+      run("次の版へ、更新が完了", cur, next, {}, "v9.999"),
+      // 公開直後に古いファイルが混ざって届いた場合。取り込まずに待ち、そろったら更新する
+      ...["index.html", "app.js"].flatMap(f => [
+        run("古い " + f + " が混ざった直後", old, cur, { stale: { [f]: old } },
+          // v9.62 の sw.js は控えを1つずつ上書きするので、app.js だけ先に新しくなる。以前の React でも動く
+          f === "app.js" ? "v9.62" : now),
+        run("古い " + f + " が混ざったあと、配信が直った", old, cur, { stale: { [f]: old } }, now, async (a, reload) => {
+          a.server.stale = {};
+          await reload();
+          await a.page.waitForTimeout(3000);
+        })
+      ])
     ]);
     // 今の版の控えに、次の版のファイルが混ざらない
     check("控えの版が混ざらない", mixed.filter(([k]) => k === now), [[now, now]]);

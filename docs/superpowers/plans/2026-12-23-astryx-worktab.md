@@ -15,7 +15,7 @@
 ## 全体の決まり
 
 - 返事、コメント、コミットメッセージ、PR は日本語。時刻は日本時間
-- `app.js` の `APP_VERSION` と `sw.js` の `CACHE_VERSION` は同じ番号
+- `app.js` の `APP_VERSION`、`sw.js` の `CACHE_VERSION`、`index.html` の `app-version` は同じ番号
 - 送る前に `node tools/selftest.cjs` と `node tools/gastest.cjs` をすべて成功させる
 - `chemdb.json` と `node_modules` はコミットしない
 - `app.js` は `React.createElement` で書く。ビルドしない。読み込み時に `window.Astryx` を参照しない
@@ -123,8 +123,8 @@ eq("以前の React を控えの一覧に入れない", coreAssets.some(f => f.i
 
 ### Task 4: v9.63 の公開判断
 
-- [ ] **手順1:** PR を出し、見比べた画像と試験の結果を利用者に見せる
-- [ ] **手順2:** 利用者の承認で `main` に取り込む。公開後、実機で「開く → 更新 → 機内モードで開き直す」を利用者に確かめてもらう
+- [x] **手順1:** PR を出し、見比べた画像と試験の結果を利用者に見せる
+- [ ] **手順2:** 利用者の承認で `main` に取り込む。公開後、実機で「開く → 更新 → 機内モードで開き直す」を利用者に確かめてもらう。現場で一番古い端末を必ず入れる
 - [ ] **手順3:** 問題なしの返事をもらうまで、第2段階を公開しない
 
 ---
@@ -194,7 +194,7 @@ eq("以前の画面を選んだ", t.workUiOf("old", true), "old");
 eq("部品が無いときは以前の画面", t.workUiOf("new", false), "old");
 ```
 
-- [ ] **手順2:** `WorkTab(p)` を、`workUiOf` で新旧を選び、新しい画面を `WorkUiBoundary` で包む形にする。`window.Astryx` は表示のときに見る
+- [ ] **手順2:** テーマが使う CSS の `@scope`(Safari 17.4、Chrome 118 以降)が無い端末では、`workUiOf` の `hasAstryx` を `false` にする。`WorkTab(p)` を、`workUiOf` で新旧を選び、新しい画面を `WorkUiBoundary` で包む形にする。`window.Astryx` は表示のときに見る
 - [ ] **手順3:** エラーのときは以前の画面を出し、「新しい画面を表示できなかったため、以前の画面で表示しています。記録は残っています」と知らせる。`tankmix:workui` は書き換えない
 - [ ] **手順4:** 設定タブの「記録・表示」に「作業タブの画面」を加える。選択肢は「新しい画面」「以前の画面」
 - [ ] **手順5:** 試験 `switch` を書く。薬剤名と投下量を入れてから以前の画面に替えると、両方残る。`Astryx.Card` を例外を投げる関数に差し替えると、以前の画面と知らせが出て、設定は `null` のまま

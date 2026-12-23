@@ -39,10 +39,14 @@ mkdirSync(OUT);
 copyFileSync(join(HERE, "agriTheme.js"), join(OUT, "agriTheme.js"));
 execFileSync(join(HERE, "node_modules", ".bin", "astryx"), ["theme", "build", "out/agriTheme.js"], { cwd: HERE, stdio: "inherit" });
 
-// 2. 部品をまとめる。日本語の文言は、まとめた結果に出てくるものだけを入れる
+// 2. 部品をまとめる。target は app.js が動く範囲に合わせて低くしてある。上げると、
+// 古い端末がファイル全体を読めなくなり、アプリが開かなくなる。
+// 日本語の文言は、まとめた結果に出てくるものだけを入れる
 const bundle = ja => build({
   absWorkingDir: HERE, entryPoints: ["entry.js"], bundle: true, minify: true, write: false,
-  metafile: true, format: "iife", charset: "utf8", target: ["safari17", "chrome114"], define: { "process.env.NODE_ENV": '"production"' },
+  metafile: true, format: "iife", charset: "utf8", target: ["safari14.1", "chrome87"],
+  // Object.hasOwn は Safari 15.4 以降にしか無い。無い端末でも読み込めるように補う
+  banner: { js: "Object.hasOwn||(Object.hasOwn=function(o,k){return Object.prototype.hasOwnProperty.call(o,k)});" }, define: { "process.env.NODE_ENV": '"production"' },
   plugins: [{
     name: "agri-ja", setup(b) {
       b.onResolve({ filter: /^agri:ja$/ }, () => ({ path: "ja", namespace: "agri" }));

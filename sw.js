@@ -1,6 +1,7 @@
 // 薬液調合ノート — Service Worker(完全オフライン対応)
 // 更新を配布するときは CACHE_VERSION の数字を上げてください
 const CACHE_VERSION = "tankmix-v9.63";
+const VERSION = CACHE_VERSION.replace("tankmix-", "");
 
 // これが1つでも欠けるとアプリが起動しないので、揃わなければ更新を見送る。
 const CORE_ASSETS = [
@@ -28,10 +29,29 @@ const OPTIONAL_ASSETS = [
 // cache:"reload" でブラウザのHTTPキャッシュを迂回する。GitHub Pagesは
 // Cache-Control: max-age=600 を返すため、これが無いとデプロイ直後の更新で
 // 古いファイルをそのままキャッシュに取り込んでしまう。
+// さらに ?v= を付けて、配信側に残る古い控えも避ける(保存は元の名前で行う)。
 function fetchAndPut(cache, url) {
-  return fetch(new Request(url, { cache: "reload" })).then((res) => {
+  const fresh = new URL(url, self.location.href);
+  fresh.searchParams.set("v", VERSION);
+  return fetch(new Request(fresh, { cache: "reload" })).then((res) => {
     if (!res || !res.ok) throw new Error("取得失敗: " + url);
-    return cache.put(url, res);
+    return checkVersion(url, res).then(() => cache.put(url, res));
+  });
+}
+
+// 公開直後は、配信側が古いファイルを返すことがある。新旧が混ざると起動しなくなり、
+// 控えは次の版まで変わらないので、版の印が違えば取り込まずに古い版を使い続ける。
+// (次に画面を開いたときに、もう一度取り込みを試す)
+const VERSION_MARKS = {
+  "./": '<meta name="app-version" content="' + VERSION + '"',
+  "./index.html": '<meta name="app-version" content="' + VERSION + '"',
+  "./app.js": 'const APP_VERSION = "' + VERSION + '"',
+};
+function checkVersion(url, res) {
+  const mark = VERSION_MARKS[url];
+  if (!mark) return Promise.resolve();
+  return res.clone().text().then((text) => {
+    if (!text.includes(mark)) throw new Error("版が違う: " + url);
   });
 }
 
@@ -75,7 +95,13 @@ self.addEventListener("fetch", (e) => {
   // GASの接続テスト(script.google.com)の応答まで保存され、
   // 以後ずっと同じ古い結果が返り続ける(検索し直しても変わらない)。
   // 地図タイルはブラウザのHTTPキャッシュに任せれば十分。
-  if (new URL(e.request.url).origin !== self.location.origin) return;
+  const url = new URL(e.request.url);
+  if (url.origin !== self.location.origin) return;
+  // 以前の React(v9.62 まで)はもう無い。index.html が先に試すので、電波を待たずに空を返す
+  if (/\/react(-dom)?\.production\.min\.js$/.test(url.pathname)) {
+    e.respondWith(new Response("", { headers: { "content-type": "text/javascript" } }));
+    return;
+  }
   e.respondWith(
     caches.open(CACHE_VERSION).then((cache) =>
       cache.match(e.request).then((cached) => cached || fetch(e.request).then((res) => {
