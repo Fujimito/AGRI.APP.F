@@ -40,7 +40,7 @@ BUILD = os.path.join(ROOT, "tools", "_fontcache")
 FONT_REGULAR = os.environ.get("MANUAL_FONT_REGULAR")
 FONT_BOLD = os.environ.get("MANUAL_FONT_BOLD")
 
-APP_VERSION = "v9.61"
+APP_VERSION = "v9.62"
 
 GREEN = colors.HexColor("#2F6B45")
 GREEN_L = colors.HexColor("#EDF5EE")
@@ -316,9 +316,6 @@ def build_story():
     s.append(step(3, "農薬データを取り込む（任意）", [
         "「設定」タブ →「農薬データ」→「<b>農薬データを取り込む</b>」を押します。",
         "チームコードを入れた後に行ってください。取り込めば圏外でも検索できます。"]))
-    s.append(note("画面の説明文が古い箇所があります", [
-        "%s の「農薬データ」欄には、送信先URLやGoogleドライブを使う以前の方式の説明が残っています。"
-        "現在はその設定は不要で、上の手順で取り込みます。" % APP_VERSION], "amber"))
     s.append(step(4, "地図の設定（任意）", [
         "何もしなければ無料地図（国土地理院）を使います。",
         "Googleマップを使うときは「地図タブの設定」でAPIキーを保存します。キーは端末ごとに必要です。"
@@ -333,7 +330,7 @@ def build_story():
         "④の「<b>作業予定を共有</b>」を押すと、他の端末にも予定が届きます。"]))
     s.append(step(3, "調合する", [
         "「薬剤登録・希釈計算」タブで、タンク1杯分の水量と薬量を確認します。"
-        "「本日の薬剤を使う」で、作業予定の薬剤を読み込めます。"]))
+        "作業予定と薬剤が違うときは「○○の薬剤を使う」ボタンで読み込めます。"]))
     s.append(step(4, "散布しながら実績を入れる", [
         "進捗地図の圃場をタップし、「<b>散布済にする</b>」か「<b>実績入力</b>」を押します。",
         "色の意味：緑＝実施済／赤＝未実施／青＝前日までに済／灰＝対象外。"]))

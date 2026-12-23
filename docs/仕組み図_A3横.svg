@@ -4,14 +4,14 @@
 <rect width="1587" height="92" fill="#2F6B45"/>
 <text x="40" y="45" font-size="28" fill="#ffffff" text-anchor="start" font-weight="700">薬液調合ノート（農薬散布防除記録）</text>
 <text x="40" y="75" font-size="17" fill="#ffffff" text-anchor="start">オフライン対応PWA ─ アプリの仕組み</text>
-<text x="1547" y="45" font-size="24" fill="#ffffff" text-anchor="end" font-weight="700">v9.61</text>
+<text x="1547" y="45" font-size="24" fill="#ffffff" text-anchor="end" font-weight="700">v9.62</text>
 <text x="1547" y="75" font-size="15" fill="#ffffff" text-anchor="end">2026-12 時点</text>
 <text x="40" y="135" font-size="20" fill="#2F6B45" text-anchor="start" font-weight="700">① 画面は5つのタブ ─ 入力と計算は端末の中で動きます（圏外でも使えます）</text>
 <rect x="40" y="155" width="291" height="150" rx="10" fill="#F4F8F3" stroke="#2F6B45" stroke-width="2"/>
 <text x="58" y="187" font-size="19" fill="#1C2B21" text-anchor="start" font-weight="700">薬剤登録・希釈計算</text>
 <text x="58" y="217" font-size="16" fill="#1C2B21" text-anchor="start">タンク1杯分の水量と薬量</text>
 <text x="58" y="244" font-size="16" fill="#1C2B21" text-anchor="start">薬剤の登録</text>
-<text x="58" y="271" font-size="16" fill="#1C2B21" text-anchor="start">プリセット保存</text>
+<text x="58" y="271" font-size="16" fill="#1C2B21" text-anchor="start">前回と同じ薬液の読み込み</text>
 <rect x="343" y="155" width="291" height="150" rx="10" fill="#F4F8F3" stroke="#2F6B45" stroke-width="2"/>
 <text x="361" y="187" font-size="19" fill="#1C2B21" text-anchor="start" font-weight="700">作業予定・進捗確認</text>
 <text x="361" y="217" font-size="16" fill="#1C2B21" text-anchor="start">圃場・薬剤・投下量を決める</text>
