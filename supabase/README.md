@@ -4,7 +4,7 @@
 アプリは Supabase にだけ送り、スプレッドシートへは Code.gs が1時間ごとに Supabase から取りに行って写す。
 
 - プロジェクト: 「農薬散布管理アプリ」 `https://iyssfgchyczietfbnuqy.supabase.co`(東京)
-- 適用済みの定義: `migrations/` の3本(プロジェクト側の履歴では修正分を含め5本に分かれている。中身は同じ)
+- 適用済みの定義: `migrations/` のファイル(プロジェクト側の履歴では、修正分が別の版に分かれている)
 - 動作確認: `tests/tm_sync_test.sql` を SQL エディタで流す。最後に例外を投げて全部取り消すので、
   本番に何も残らない。結果は `TEST_RESULT: ...` に出る
 

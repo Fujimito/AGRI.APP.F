@@ -2,8 +2,7 @@
 //
 //   node tools/gastest.cjs
 //
-// スプレッドシートと各サービスの張りぼては tools/gasharness.cjs にある
-// (ローカル確認用サーバー tools/fakegas.cjs と共用しているため)。
+// スプレッドシートと各サービスの張りぼては tools/gasharness.cjs にある。
 "use strict";
 const { makeContext, post } = require("./gasharness.cjs");
 
