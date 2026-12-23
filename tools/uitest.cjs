@@ -142,6 +142,8 @@ const TESTS = {
       const report = a.btn(/実績(入力|を直す)/);
       if (!await report.isVisible()) await openField();
       await report.click();
+      await a.page.waitForTimeout(400);
+      check(ui + " 散布量の欄にすぐ打てる", await a.page.evaluate(() => document.activeElement.tagName), "INPUT");
       await (isNew ? a.page.getByLabel("1回目の散布量(L)") : a.page.getByPlaceholder("散布量")).fill("4.3");
       await a.btn("実績を保存").click();
       const w = (await a.read("tankmix:works")).find(x => x.snapshot.name === "見本1号田");
@@ -179,6 +181,8 @@ const TESTS = {
     check("すべて消える", await mix(), []);
     await a.page.locator("#prep-fields").click();
     await a.btn("見本1号田をもう一度追加").click();
+    check("もう一度入れる前に確かめる", (await a.read("tankmix:works")).length, 3);
+    await a.btn("もう一度追加する").click();
     check("実績入力済みの圃場をもう一度入れられる", (await a.read("tankmix:works")).length, 4);
     await a.btn("この日の圃場をすべて外す").click();
     await a.btn("やめる").click();
@@ -186,8 +190,61 @@ const TESTS = {
 
     await a.page.emulateMedia({ media: "print" });
     check("印刷: 完了した記録が出る", await a.page.locator("#print-area").getByText("見本1号田").isVisible(), true);
+    check("印刷: 記録者ごとの実績が出る", await a.page.locator("#print-area table").getByText("4.3 L").isVisible(), true);
     check("印刷: ボタンと入力欄が出ない", await a.page.locator("button:visible, input:visible, select:visible").count(), 0);
     check("parity 画面のエラー", a.errors, []);
+    await a.close();
+  },
+
+  // 手袋での二度押し。押した圃場だけが入ること(行が詰まると、隣の圃場に当たる)
+  async twice() {
+    const fields = Array.from({ length: 24 }, (_, i) => ({ ...FIELDS[i % 3], id: "ui-t" + i, name: "田" + (i + 1) }));
+    await Promise.all([[0, 0], [1, 1], [8, 0], [20, 3]].map(async ([n, reported]) => {
+      const a = await openApp({ storage: { ...dayStorage(fields.slice(0, n), { reported }), "tankmix:fields": JSON.stringify(fields) } });
+      await a.tab("作業予定");
+      if (await a.page.locator("#prep-fields").count() === 0) await a.btn(/^本日の作業圃場登録/).click();
+      const head = a.page.locator("#prep-fields");
+      if (await head.getAttribute("aria-expanded") !== "true") await head.click();
+      const names = async () => (await a.read("tankmix:works")).map(w => w.snapshot.name);
+      for (const [i, gap] of [[n, 120], [n + 2, 300]]) {
+        const before = n ? await names() : i === n ? [] : await names();
+        const b = a.btn("田" + (i + 1) + "を追加");
+        await b.scrollIntoViewIfNeeded();
+        const box = await b.boundingBox();
+        await a.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        const row = a.page.locator(".ax-list li", { has: a.page.getByText("田" + (i + 1), { exact: true }) });
+        const moved = Math.abs((await row.boundingBox()).y - (box.y - (await row.evaluate(el => (el.offsetHeight - 48) / 2))));
+        check(n + "件の日に押した行が動かない(" + gap + "ms)", moved < 6, true);
+        await a.page.waitForTimeout(gap);
+        await a.page.mouse.click(box.x + box.width / 2 + 3, box.y + box.height / 2 + 3);
+        await a.page.waitForTimeout(150);
+        check(n + "件の日に二度押し(" + gap + "ms)", (await names()).filter(x => !before.includes(x)).concat((await names()).length - before.length), ["田" + (i + 1), 1]);
+      }
+      // 続けて別の圃場を押したときは、どちらも入る
+      const c = (await a.read("tankmix:works")).length;
+      await a.btn("田" + (n + 2) + "を追加").click();
+      await a.page.waitForTimeout(650); // 自動操作は画面を送って同じ場所を押すので、二度押しと区別する
+      await a.btn("田" + (n + 4) + "を追加").click();
+      check(n + "件の日に続けて2枚", (await a.read("tankmix:works")).length - c, 2);
+      await a.close();
+    }));
+  },
+
+  // 数字の欄。かなの句点を小数点として受け、欄を離れたら末尾の点などを整える
+  async number() {
+    const a = await openApp({ storage: dayStorage(FIELDS, { reported: 1 }) });
+    await a.tab("作業予定");
+    await a.btn(/^本日の作業圃場登録/).click();
+    await a.page.locator("#prep-rate").click();
+    const rate = a.page.getByLabel("投下量(L/10a)");
+    await rate.fill("");
+    await rate.pressSequentially("0。8");
+    check("0。8 は 0.8", await rate.inputValue(), "0.8");
+    check("計算も 0.8 で出る", await a.page.getByText("11.05 L").isVisible(), true);
+    await rate.fill("");
+    await rate.pressSequentially("08.");
+    await rate.blur();
+    check("欄を離れたら整える", await rate.inputValue(), "8");
     await a.close();
   },
 
@@ -208,6 +265,7 @@ const TESTS = {
             const name = (el.getAttribute("aria-label") || el.textContent || el.labels && el.labels[0] && el.labels[0].textContent || el.tagName).slice(0, 14);
             if (Math.min(r.height, r.width) < (name === "CSV" && el.closest(".between") ? 44 : 48)) out.push(name + " " + Math.round(r.width) + "x" + Math.round(r.height));
             if (r.right > innerWidth + 0.5 || r.left < -0.5) out.push(name + " が画面の外");
+            if (el.tagName === "BUTTON" && [el, ...el.querySelectorAll("*")].some(x => x.scrollWidth > x.clientWidth + 1 && x.clientWidth > 1 && getComputedStyle(x).overflowX !== "visible")) out.push(name + " の文字が切れる");
             if (el.tagName !== "BUTTON" && parseFloat(getComputedStyle(el).fontSize) < 16) out.push(name + " の文字が小さい");
           });
           root.querySelectorAll("*").forEach(el => {
@@ -291,6 +349,11 @@ const TESTS = {
     await pick("新しい画面");
     check("新しい画面に戻る", await a.page.locator(".ax").count(), 1);
     check("switch 画面のエラー", a.errors, []);
+    // 設定を保存できない端末でも、開いている間は切り替わる
+    await a.page.evaluate(() => { const f = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === "tankmix:workui") throw new Error("保存できない"); return f.call(this, k, v); }; });
+    await pick("以前の画面");
+    check("保存できなくても切り替わる", await a.page.locator(".ax").count(), 0);
+    await pick("新しい画面");
 
     // 壊れた場合
     await a.page.evaluate(() => { localStorage.removeItem("tankmix:workui"); window.Astryx = { ...window.Astryx, Card: () => { throw new Error("試験用のエラー"); } }; });

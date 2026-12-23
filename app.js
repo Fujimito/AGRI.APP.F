@@ -4845,11 +4845,21 @@ function WorkTab(p) {
 function workUiOf(saved, hasAstryx) {
   return saved === "old" || !hasAstryx ? "old" : "new";
 }
+let workUiUnsaved = null; // 保存できない端末で選んだ画面。アプリを開いている間だけ覚える
 function readWorkUi() {
+  if (workUiUnsaved) return workUiUnsaved;
   try {
     return localStorage.getItem("tankmix:workui");
   } catch (e) {
     return null;
+  }
+}
+function saveWorkUi(ui) {
+  try {
+    localStorage.setItem("tankmix:workui", ui);
+    workUiUnsaved = null;
+  } catch (e) {
+    workUiUnsaved = ui;
   }
 }
 // 部品が無い(更新の途中で以前の React で開いた)か、部品の見た目に要る CSS の @scope が無い端末では使えない
@@ -4878,15 +4888,22 @@ class WorkUiBoundary extends React.Component {
       style: S.workUiNotice,
       role: "alert",
       className: "no-print"
-    }, "新しい画面を表示できなかったため、以前の画面で表示しています。記録は残っています。"), this.props.fallback);
+    }, "新しい画面を表示できなかったため、以前の画面で表示しています。記録は残っています。入力の途中だった実績は、もう一度入れてください。"), this.props.fallback);
   }
 }
 
-// 数字の入力をそろえる。全角も受け、数字と小数点以外を除き、2つ目以降の小数点も除く
+// 数字の入力をそろえる。全角も受け、数字と小数点以外を除き、2つ目以降の小数点も除く。
+// かな入力の小数点は「。」になるので小数点として扱う(除くと 0。8 が 08 になり、量が10倍になる)
 function normalizeNumText(v) {
-  const t = String(v == null ? "" : v).normalize("NFKC").replace(/[^0-9.]/g, "");
+  const t = String(v == null ? "" : v).normalize("NFKC").replace(/。/g, ".").replace(/[^0-9.]/g, "");
   const i = t.indexOf(".");
   return i < 0 ? t : t.slice(0, i + 1) + t.slice(i + 1).replace(/\./g, "");
+}
+
+// 欄を離れたときに整える(「1000.」→「1000」、「08」→「8」)。打っている途中には使わない
+function tidyNumText(v) {
+  const n = parseFloat(normalizeNumText(v));
+  return isFinite(n) ? String(n) : "";
 }
 
 // 作業タブの計算・保存・手順の判定。画面を持たない(v9.64)。
@@ -6155,15 +6172,18 @@ function WorkTabOld(p) {
 // 配置は worktab.css。部品を足すときは tools/astryx/entry.js に加えて作り直す。
 const AxIcon = ({ n }) => React.createElement(window.Astryx.Icon, { icon: n });
 // 数字の欄。日本語入力の変換中は整えない(途中で書き換えると文字が重なるため)
-function AxNumber({ label, value, placeholder, onChange }) {
+function AxNumber({ label, value, placeholder, onChange, autoFocus }) {
   const [draft, setDraft] = useState(null);
-  return React.createElement(window.Astryx.TextInput, { label, inputMode: "decimal", width: "100%", placeholder, value: draft === null ? String(value == null ? "" : value) : draft, onChange: (t, e) => {
+  return React.createElement(window.Astryx.TextInput, { label, inputMode: "decimal", hasAutoFocus: !!autoFocus, width: "100%", placeholder, value: draft === null ? String(value == null ? "" : value) : draft, onChange: (t, e) => {
     if (e.nativeEvent.isComposing) return setDraft(t);
     setDraft(null);
     onChange(normalizeNumText(t));
   }, onCompositionEnd: (e) => {
     setDraft(null);
     onChange(normalizeNumText(e.currentTarget.value));
+  }, onBlur: (e) => {
+    const t = tidyNumText(e.currentTarget.value);
+    if (t !== e.currentTarget.value) onChange(t);
   } });
 }
 
@@ -6180,18 +6200,41 @@ function AxStep({ v, k, no, title, summary, children }) {
 }
 
 // ① 圃場
-function AxFieldsStep({ v, onClear }) {
+function AxFieldsStep({ v, onClear, onAgain }) {
   const AX = window.Astryx;
   const { p, dayList } = v;
   const au = areaSuffix(p.areaUnitKey);
+  // 追加した圃場も一覧に残す。消すと行が詰まり、二度押しの2回目が隣の圃場に当たる
+  const order = new Map(dayList.map((w, i) => [w.fieldId, i + 1]));
   const waiting = new Set(v.pendingDayList.map((w) => w.fieldId));
-  const doneToday = new Set(dayList.filter((w) => w.reported).map((w) => w.fieldId));
-  const candidates = v.results.filter((f) => !waiting.has(f.id));
-  const fresh = candidates.filter((f) => !doneToday.has(f.id));
+  const fresh = v.results.filter((f) => !order.has(f.id));
+  // 追加すると上の表示が増える。その分だけ画面を送り、押した行が指の下から動かないようにする
+  const listRef = useRef(null);
+  const keep = useRef(null);
+  React.useLayoutEffect(() => {
+    if (keep.current === null || !listRef.current) return;
+    const box = listRef.current.closest("main");
+    if (box) box.scrollTop += listRef.current.getBoundingClientRect().top - keep.current;
+    keep.current = null;
+  }, [dayList.length]);
+  // それでもずれることはあるので、同じ場所の素早い二度押しは2回目を受けない
+  const last = useRef({ t: -1e9, x: 0, y: 0 });
+  const isDoubleTap = (e) => {
+    const { t, x, y } = last.current;
+    if (e.detail > 0 && e.timeStamp - t < 600 && Math.hypot(e.clientX - x, e.clientY - y) < 30) return true;
+    last.current = { t: e.timeStamp, x: e.clientX, y: e.clientY };
+    return false;
+  };
+  const press = (e, f) => {
+    if (isDoubleTap(e)) return;
+    if (order.has(f.id)) return onAgain(f);
+    keep.current = listRef.current.getBoundingClientRect().top;
+    p.addWork(f.id);
+  };
   return React.createElement(AxStep, { v, k: "fields", no: "1", title: "圃場", summary: dayList.length ? dayList.length + "圃場 ・ " + dispArea(v.sumArea, p.areaUnitKey) + " " + au : "回る圃場を選ぶ" }, dayList.length > 0 && React.createElement("ul", { className: "ax-chips num", "aria-label": "この日の圃場" }, dayList.map((w, i) => {
     const n = p.resolveWork(w).name || "(名前不明)";
     return React.createElement("li", { key: w.id, className: w.reported ? "done" : "" }, React.createElement("span", null, i + 1, ". ", n, w.reported ? "(済)" : ""), !w.reported && React.createElement("button", { type: "button", "aria-label": n + "をこの日から外す", onClick: () => p.removeWork(w.id) }, React.createElement(AxIcon, { n: "close" })));
-  })), p.carryOverCount > 0 && React.createElement(AX.Button, { width: "100%", label: "直近" + PROGRESS_CARRY_DAYS + "日のやり残し " + p.carryOverCount + "圃場を引き継ぐ", onClick: () => p.carryOverWorks() }), p.fields.length === 0 ? React.createElement("p", { className: "ax-sub" }, "まだ圃場が登録されていません。「圃場登録・圃場一覧」タブの地図で囲んで登録してください。") : React.createElement(React.Fragment, null, React.createElement("div", { className: (p.areas || []).length > 0 ? "ax-two" : "" }, (p.areas || []).length > 0 && React.createElement(AxSelect, { label: "地区", value: v.activeZone, onChange: v.setZoneFilter, options: [["", "すべての地区"]].concat(p.areas.map((a) => [a, a])) }), React.createElement(AX.TextInput, { label: "圃場を探す", type: "search", value: v.query, placeholder: "名前・作物", width: "100%", onChange: (t) => v.setQuery(t) })), v.activeZone && fresh.length > 0 && React.createElement(AX.Button, { width: "100%", label: "「" + v.activeZone + "」の" + fresh.length + "圃場をまとめて追加", onClick: () => p.addWorks(fresh.map((f) => f.id)) }), candidates.length === 0 ? React.createElement("p", { className: "ax-sub" }, v.query.trim() ? "該当する圃場がありません。" : "追加できる圃場はすべて入っています。") : React.createElement("ul", { className: "ax-list" }, candidates.map((f) => React.createElement("li", { key: f.id }, React.createElement("span", null, React.createElement("b", null, f.name), React.createElement("span", { className: "ax-sub num" }, [f.crop, f.areaA ? dispArea(f.areaA, p.areaUnitKey) + " " + au : "面積未定", doneToday.has(f.id) ? "この日は実績入力済み" : ""].filter(Boolean).join(" ・ "))), React.createElement("button", { type: "button", className: "ax-add", "aria-label": f.name + (doneToday.has(f.id) ? "をもう一度追加" : "を追加"), onClick: () => p.addWork(f.id) }, doneToday.has(f.id) ? "もう一度" : "追加"))))), dayList.length > 0 && React.createElement(React.Fragment, null, React.createElement(AX.Button, { variant: "primary", size: "lg", width: "100%", label: "圃場を決定して次へ", onClick: () => v.goNext("fields") }), React.createElement(AX.Button, { variant: "ghost", width: "100%", label: "この日の圃場をすべて外す", onClick: onClear })));
+  })), p.carryOverCount > 0 && React.createElement(AX.Button, { width: "100%", label: "直近" + PROGRESS_CARRY_DAYS + "日のやり残し " + p.carryOverCount + "圃場を引き継ぐ", onClick: () => p.carryOverWorks() }), p.fields.length === 0 ? React.createElement("p", { className: "ax-sub" }, "まだ圃場が登録されていません。「圃場登録・圃場一覧」タブの地図で囲んで登録してください。") : React.createElement(React.Fragment, null, React.createElement("div", { className: (p.areas || []).length > 0 ? "ax-two" : "" }, (p.areas || []).length > 0 && React.createElement(AxSelect, { label: "地区", value: v.activeZone, onChange: v.setZoneFilter, options: [["", "すべての地区"]].concat(p.areas.map((a) => [a, a])) }), React.createElement(AX.TextInput, { label: "圃場を探す", type: "search", value: v.query, placeholder: "名前・作物", width: "100%", onChange: (t) => v.setQuery(t) })), v.activeZone && fresh.length > 0 && React.createElement(AX.Button, { width: "100%", label: "「" + v.activeZone + "」の" + fresh.length + "圃場をまとめて追加", onClick: () => p.addWorks(fresh.map((f) => f.id)) }), v.results.length === 0 ? React.createElement("p", { className: "ax-sub" }, "該当する圃場がありません。") : React.createElement("ul", { className: "ax-list", ref: listRef }, v.results.map((f) => React.createElement("li", { key: f.id }, React.createElement("span", null, React.createElement("b", null, f.name), React.createElement("span", { className: "ax-sub num" }, [f.crop, f.areaA ? dispArea(f.areaA, p.areaUnitKey) + " " + au : "面積未定", order.has(f.id) && !waiting.has(f.id) ? "この日は実績入力済み" : ""].filter(Boolean).join(" ・ "))), waiting.has(f.id) ? React.createElement("span", { className: "ax-added num" }, "この日の", order.get(f.id), "番目") : React.createElement("button", { type: "button", className: order.has(f.id) ? "ax-add again" : "ax-add", "aria-label": f.name + (order.has(f.id) ? "をもう一度追加" : "を追加"), onClick: (e) => press(e, f) }, order.has(f.id) ? "もう一度" : "追加"))))), dayList.length > 0 && React.createElement(React.Fragment, null, React.createElement(AX.Button, { variant: "primary", size: "lg", width: "100%", label: "圃場を決定して次へ", onClick: () => v.goNext("fields") }), React.createElement(AX.Button, { variant: "ghost", width: "100%", label: "この日の圃場をすべて外す", onClick: onClear })));
 }
 
 // ② 薬剤
@@ -6226,7 +6269,7 @@ function AxReport({ v }) {
   const f = w ? p.resolveWork(w) : {};
   return React.createElement(AX.BottomSheet, { isOpen: !!w, onOpenChange: (o) => {
     if (!o) v.setReportingId(null);
-  }, purpose: "form", height: "hug", label: "散布実績の入力" }, w && React.createElement("div", { className: "ax-sheet" }, React.createElement("h2", null, w.reported ? "散布実績の修正" : "散布実績の入力"), React.createElement("p", { className: "ax-sub num" }, f.name, " ・ ", f.areaA ? dispArea(f.areaA, p.areaUnitKey) + " " + areaSuffix(p.areaUnitKey) : "面積未設定", parseFloat(w.plannedL) > 0 ? " ・ 予定 " + fmt(w.plannedL, 2) + " L" : ""), v.repFlights.map((x, i) => React.createElement("div", { key: i, className: "ax-row end" }, React.createElement(AxNumber, { label: i + 1 + "回目の散布量(L)", value: x, placeholder: "例: 8", onChange: (t) => v.setFlight(i, t) }), v.repFlights.length > 1 && React.createElement(AX.IconButton, { label: i + 1 + "回目を削除", icon: React.createElement(AxIcon, { n: "close" }), variant: "ghost", onClick: () => v.removeFlight(i) }))), React.createElement(AX.Button, { label: "フライトを追加", onClick: v.addFlight, width: "100%" }), React.createElement("div", { className: "ax-total num" }, "合計 ", React.createElement("b", null, fmt(v.flightSum, 2)), " L"), React.createElement(AX.TextInput, { label: "備考(任意)", value: v.repMemo, placeholder: "残液、中断の理由など", width: "100%", onChange: (t) => v.setRepMemo(t) }), React.createElement("div", { className: "ax-two" }, React.createElement(AX.Button, { label: "キャンセル", size: "lg", width: "100%", onClick: () => v.setReportingId(null) }), React.createElement(AX.Button, { label: "実績を保存", size: "lg", width: "100%", variant: "primary", onClick: v.sendReport }))));
+  }, purpose: "form", height: "hug", label: "散布実績の入力" }, w && React.createElement("div", { className: "ax-sheet" }, React.createElement("h2", null, w.reported ? "散布実績の修正" : "散布実績の入力"), React.createElement("p", { className: "ax-sub num" }, f.name, " ・ ", f.areaA ? dispArea(f.areaA, p.areaUnitKey) + " " + areaSuffix(p.areaUnitKey) : "面積未設定", parseFloat(w.plannedL) > 0 ? " ・ 予定 " + fmt(w.plannedL, 2) + " L" : ""), v.repFlights.map((x, i) => React.createElement("div", { key: i, className: "ax-row end" }, React.createElement(AxNumber, { autoFocus: i === 0, label: i + 1 + "回目の散布量(L)", value: x, placeholder: "例: 8", onChange: (t) => v.setFlight(i, t) }), v.repFlights.length > 1 && React.createElement(AX.IconButton, { label: i + 1 + "回目を削除", icon: React.createElement(AxIcon, { n: "close" }), variant: "ghost", onClick: () => v.removeFlight(i) }))), React.createElement(AX.Button, { label: "フライトを追加", onClick: v.addFlight, width: "100%" }), React.createElement("div", { className: "ax-total num" }, "合計 ", React.createElement("b", null, fmt(v.flightSum, 2)), " L"), React.createElement(AX.TextInput, { label: "備考(任意)", value: v.repMemo, placeholder: "残液、中断の理由など", width: "100%", onChange: (t) => v.setRepMemo(t) }), React.createElement("div", { className: "ax-two" }, React.createElement(AX.Button, { label: "キャンセル", size: "lg", width: "100%", onClick: () => v.setReportingId(null) }), React.createElement(AX.Button, { label: "実績を保存", size: "lg", width: "100%", variant: "primary", onClick: v.sendReport }))));
 }
 
 // 作業日と、あとどれだけ残っているか
@@ -6242,14 +6285,22 @@ function AxSummary({ v }) {
   } })), React.createElement(AX.IconButton, { label: "次の日", icon: React.createElement(AxIcon, { n: "chevronRight" }), onClick: () => p.setWorkDate(shiftDate(p.workDate, 1)) }), React.createElement(AX.Button, { label: "今日", isDisabled: p.workDate === today(), onClick: () => p.setWorkDate(today()) })), dayList.length > 0 && React.createElement(React.Fragment, null, React.createElement("div", { className: "ax-prog" }, React.createElement("div", { className: "ax-rest num" }, v.sprayLeft > 0 ? React.createElement(React.Fragment, null, "あと ", React.createElement("b", null, v.sprayLeft), " 圃場") : React.createElement("b", { className: "fin" }, "この日は完了")), React.createElement("div", { className: "ax-sub num" }, done, " / ", dayList.length, " 圃場 済み")), React.createElement(AX.ProgressBar, { label: "散布の進み具合", isLabelHidden: true, value: done, max: dayList.length }), React.createElement("dl", { className: "ax-nums num" }, React.createElement("div", null, React.createElement("dt", null, "残り面積"), React.createElement("dd", null, dispArea(v.restArea, p.areaUnitKey), React.createElement("small", null, au))), React.createElement("div", null, React.createElement("dt", null, "残り薬液"), React.createElement("dd", null, v.sprayLeft > 0 && !(v.restLiters > 0) ? React.createElement("small", null, "未計算") : React.createElement(React.Fragment, null, dispVol(v.restLiters, p.volUnitKey), React.createElement("small", null, volSuffix(p.volUnitKey))))), React.createElement("div", null, React.createElement("dt", null, "合計面積"), React.createElement("dd", null, dispArea(v.sumArea, p.areaUnitKey), React.createElement("small", null, au))))), chemText && React.createElement("button", { type: "button", className: "ax-chemline num", onClick: () => v.openStepAt("chems") }, React.createElement("span", { className: "ax-sub" }, "薬剤"), React.createElement("span", null, chemText), React.createElement("span", { className: "ax-go" }, React.createElement(AxIcon, { n: "chevronRight" })))));
 }
 
+// 記録者ごとの実績の表。画面と印刷で共用する
+function AxRecorderTable({ v }) {
+  const { p } = v;
+  return React.createElement("table", { className: "ax-table num" }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "記録者"), React.createElement("th", null, "圃場"), React.createElement("th", null, "面積"), React.createElement("th", null, "散布量"))), React.createElement("tbody", null, v.recSummary.map((r) => React.createElement("tr", { key: r.by }, React.createElement("td", null, r.by), React.createElement("td", null, r.fieldCount), React.createElement("td", null, dispArea(r.areaA, p.areaUnitKey), " ", areaSuffix(p.areaUnitKey)), React.createElement("td", null, fmt(r.sprayedL, 2), " L")))));
+}
+
 function WorkTabNew(p) {
   const v = useWorkTab(p);
   const [ask, setAsk] = useState("");
+  const [again, setAgain] = useState(null);
   const AX = window.Astryx;
   const { dayList, prepOk, guide: g } = v;
   const rateOk = parseFloat(v.ratePerDay) > 0;
   const asks = {
     fields: ["この日の" + dayList.length + "圃場をすべて外しますか?", "実績を入力済みの記録も消えます。圃場の登録は残ります。この操作は取り消せません。", "すべて外す", () => p.removeWorks(dayList.map((w) => w.id))],
+    again: ["「" + (again ? again.name : "") + "」をもう一度追加しますか?", "この日の実績は入力済みです。午前と午後に分けて撒くときなど、同じ圃場をもう一度作業する場合だけ追加してください。", "もう一度追加する", () => again && p.addWork(again.id)],
     chems: ["この日の薬剤をすべて消しますか?", "実績を入れて記録済みの薬剤は消えません。", "すべて消す", () => p.clearDayChems()]
   };
   const asking = asks[ask] || ["", "", "", () => {
@@ -6262,9 +6313,12 @@ function WorkTabNew(p) {
   } }), React.createElement(AX.BottomSheet, { isOpen: v.pickForDay, onOpenChange: v.setPickForDay, label: "登録薬剤から追加", height: "hug" }, React.createElement("div", { className: "ax-sheet" }, React.createElement("h2", null, "登録薬剤から追加"), p.chemMaster.length === 0 && React.createElement("p", { className: "ax-sub" }, "登録された薬剤がありません。"), p.chemMaster.map((m) => React.createElement("button", { key: m.name, type: "button", className: "ax-pick", onClick: () => {
     p.addDayChem(m);
     v.setPickForDay(false);
-  } }, React.createElement("b", null, m.name), React.createElement("span", { className: "ax-sub" }, useLabel(m.use), " ・ ", formLabel(m.form)))))), React.createElement(AX.SegmentedControl, { label: "表示の切り替え", layout: "fill", value: v.workScreen, onChange: v.setWorkScreen }, React.createElement(AX.SegmentedControlItem, { value: "plan", label: "本日の予定" }), React.createElement(AX.SegmentedControlItem, { value: "field", label: "作業圃場(地図)" })), React.createElement(AxSummary, { v }), !(g.prep && v.prepOpen) && React.createElement(AX.Banner, { status: g.done ? "success" : g.prep ? "warning" : "info", title: g.text, collapsible: false }, (g.acts || []).length > 0 && React.createElement("div", { className: "ax-acts" }, g.acts.map((a) => React.createElement(AX.Button, { key: a[0], label: a[0].replace(/^[☁↩]\s*/, ""), size: a[2] ? "lg" : "md", width: "100%", variant: a[2] ? "primary" : "secondary", isLoading: p.syncing, onClick: () => a[1]() })))), v.dupNames.length > 0 && React.createElement(AX.Banner, { status: "warning", title: "同じ圃場が2件入っています: " + v.dupNames.slice(0, 5).join("、") + (v.dupNames.length > 5 ? " 他" + (v.dupNames.length - 5) + "件" : ""), description: "別の端末と重なった可能性があります。地図で圃場をタップし「本日の作業から外す」で片方を外してください。" }), React.createElement(AX.Card, { padding: 0 }, React.createElement("button", { type: "button", className: "ax-head", "aria-expanded": v.prepOpen, onClick: () => v.setPrepOpen(!v.prepOpen) }, React.createElement("span", null, React.createElement("b", null, "本日の作業圃場登録"), React.createElement("span", { className: "ax-sub num" }, "4項目のうち ", Object.values(prepOk).filter(Boolean).length, "項目 済み")), React.createElement("span", { className: "ax-chev" }, React.createElement(AxIcon, { n: "chevronDown" }))), v.prepOpen && React.createElement(React.Fragment, null, React.createElement(AxFieldsStep, { v, onClear: () => setAsk("fields") }), React.createElement(AxChemsStep, { v, onClear: () => setAsk("chems") }), React.createElement(AxRateStep, { v }), React.createElement(AxStep, { v, k: "share", no: "4", title: "予定を共有", summary: dayList.length === 0 ? "圃場を選ぶと共有できます" : v.planPending === 0 ? "共有済み" : "未共有 " + v.planPending + "件" }, React.createElement("p", { className: "ax-sub" }, "登録した圃場と薬剤を、同じチームの端末へ送ります。"), React.createElement(AX.Button, { variant: "primary", size: "lg", width: "100%", isLoading: p.syncing, isDisabled: v.planPending === 0, label: v.planPending === 0 ? "未共有の予定はありません" : "作業予定を共有(" + v.planPending + "件)", onClick: () => v.sharePlan() })))), v.recSummary.length > 0 && React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, React.createElement("div", { className: "ax-row between" }, React.createElement("h2", null, "記録者ごとの実績"), React.createElement(AX.Button, { size: "sm", label: "CSV", onClick: v.exportSummaryCSV })), React.createElement("table", { className: "ax-table num" }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "記録者"), React.createElement("th", null, "圃場"), React.createElement("th", null, "面積"), React.createElement("th", null, "散布量"))), React.createElement("tbody", null, v.recSummary.map((r) => React.createElement("tr", { key: r.by }, React.createElement("td", null, r.by), React.createElement("td", null, r.fieldCount), React.createElement("td", null, dispArea(r.areaA, p.areaUnitKey), " ", areaSuffix(p.areaUnitKey)), React.createElement("td", null, fmt(r.sprayedL, 2), " L"))))), React.createElement("p", { className: "ax-sub" }, "実績を入れた作業だけを数えています。名前は各端末の「記録者名」で、表記が違うと別の行になります。"))), React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, React.createElement("div", { className: "ax-row between" }, React.createElement("h2", null, "作業後の実績送信"), React.createElement(AX.Badge, { variant: v.resultPending ? "warning" : "neutral", label: "未送信 " + v.resultPending + "件" })), rateOk && v.bulkTargets.length > 0 && React.createElement(React.Fragment, null, React.createElement(AX.Button, { width: "100%", label: "投下量から実績を一括入力(" + v.bulkTargets.length + "圃場)", onClick: () => p.bulkReportFromRate(v.ratePerDay) }), React.createElement("p", { className: "ax-sub" }, "散布済で実散布量が空の圃場だけに入ります。手で入れた値は変わりません。")), React.createElement(AX.Button, { variant: v.resultPending ? "primary" : "secondary", size: "lg", width: "100%", isLoading: p.syncing, isDisabled: v.resultPending === 0, label: v.resultPending === 0 ? "送信する実績はありません" : "実績を送信(" + v.resultPending + "件)", onClick: () => {
+  } }, React.createElement("b", null, m.name), React.createElement("span", { className: "ax-sub" }, useLabel(m.use), " ・ ", formLabel(m.form)))))), React.createElement(AX.SegmentedControl, { label: "表示の切り替え", layout: "fill", value: v.workScreen, onChange: v.setWorkScreen }, React.createElement(AX.SegmentedControlItem, { value: "plan", label: "本日の予定" }), React.createElement(AX.SegmentedControlItem, { value: "field", label: "作業圃場(地図)" })), React.createElement(AxSummary, { v }), React.createElement("div", { role: "status" }, !(g.prep && v.prepOpen) && React.createElement(AX.Banner, { status: g.done ? "success" : g.prep ? "warning" : "info", title: g.text, collapsible: false }, (g.acts || []).length > 0 && React.createElement("div", { className: "ax-acts" }, g.acts.map((a) => React.createElement(AX.Button, { key: a[0], label: a[0].replace(/^[☁↩]\s*/, ""), size: a[2] ? "lg" : "md", width: "100%", variant: a[2] ? "primary" : "secondary", isLoading: p.syncing, onClick: () => a[1]() }))))), v.dupNames.length > 0 && React.createElement(AX.Banner, { status: "warning", title: "同じ圃場が2件入っています: " + v.dupNames.slice(0, 5).join("、") + (v.dupNames.length > 5 ? " 他" + (v.dupNames.length - 5) + "件" : ""), description: "別の端末と重なった可能性があります。地図で圃場をタップし「本日の作業から外す」で片方を外してください。" }), React.createElement(AX.Card, { padding: 0 }, React.createElement("button", { type: "button", className: "ax-head", "aria-expanded": v.prepOpen, onClick: () => v.setPrepOpen(!v.prepOpen) }, React.createElement("span", null, React.createElement("b", null, "本日の作業圃場登録"), React.createElement("span", { className: "ax-sub num" }, "4項目のうち ", Object.values(prepOk).filter(Boolean).length, "項目 済み")), React.createElement("span", { className: "ax-chev" }, React.createElement(AxIcon, { n: "chevronDown" }))), v.prepOpen && React.createElement(React.Fragment, null, React.createElement(AxFieldsStep, { v, onClear: () => setAsk("fields"), onAgain: (f) => {
+    setAgain(f);
+    setAsk("again");
+  } }), React.createElement(AxChemsStep, { v, onClear: () => setAsk("chems") }), React.createElement(AxRateStep, { v }), React.createElement(AxStep, { v, k: "share", no: "4", title: "予定を共有", summary: dayList.length === 0 ? "圃場を選ぶと共有できます" : v.planPending === 0 ? "共有済み" : "未共有 " + v.planPending + "件" }, React.createElement("p", { className: "ax-sub" }, "登録した圃場と薬剤を、同じチームの端末へ送ります。"), React.createElement(AX.Button, { variant: "primary", size: "lg", width: "100%", isLoading: p.syncing, isDisabled: v.planPending === 0, label: v.planPending === 0 ? "未共有の予定はありません" : "作業予定を共有(" + v.planPending + "件)", onClick: () => v.sharePlan() })))), v.recSummary.length > 0 && React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, React.createElement("div", { className: "ax-row between" }, React.createElement("h2", null, "記録者ごとの実績"), React.createElement(AX.Button, { size: "sm", label: "CSV", onClick: v.exportSummaryCSV })), React.createElement(AxRecorderTable, { v }), React.createElement("p", { className: "ax-sub" }, "実績を入れた作業だけを数えています。名前は各端末の「記録者名」で、表記が違うと別の行になります。"))), React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, React.createElement("div", { className: "ax-row between" }, React.createElement("h2", null, "作業後の実績送信"), React.createElement(AX.Badge, { variant: v.resultPending ? "warning" : "neutral", label: "未送信 " + v.resultPending + "件" })), rateOk && v.bulkTargets.length > 0 && React.createElement(React.Fragment, null, React.createElement(AX.Button, { width: "100%", label: "投下量から実績を一括入力(" + v.bulkTargets.length + "圃場)", onClick: () => p.bulkReportFromRate(v.ratePerDay) }), React.createElement("p", { className: "ax-sub" }, "散布済で実散布量が空の圃場だけに入ります。手で入れた値は変わりません。")), React.createElement(AX.Button, { variant: v.resultPending ? "primary" : "secondary", size: "lg", width: "100%", isLoading: p.syncing, isDisabled: v.resultPending === 0, label: v.resultPending === 0 ? "送信する実績はありません" : "実績を送信(" + v.resultPending + "件)", onClick: () => {
     p.pushResults();
-  } }), React.createElement("p", { className: "ax-sub" }, "電波のある場所で押してください。二重には登録されません。"))), React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, React.createElement("h2", null, "記録の書き出し"), React.createElement("div", { className: "ax-three" }, React.createElement(AX.Button, { width: "100%", label: "アグリノート", isDisabled: p.works.length === 0, onClick: () => v.setAgriOpen(true) }), React.createElement(AX.Button, { width: "100%", label: "CSV", isDisabled: p.works.length === 0, onClick: () => p.exportCSV() }), React.createElement(AX.Button, { width: "100%", label: "印刷", isDisabled: v.history.length === 0, onClick: () => window.print() }))))))), v.agriOpen && React.createElement(AgriNoteModal, { works: p.works, resolveWork: p.resolveWork, flash: p.flash, onCancel: () => v.setAgriOpen(false) }), v.workScreen === "field" && workMap(v), React.createElement("section", { id: "print-area" }, workPrintList(v)));
+  } }), React.createElement("p", { className: "ax-sub" }, "電波のある場所で押してください。二重には登録されません。"))), React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, React.createElement("h2", null, "記録の書き出し"), React.createElement("div", { className: "ax-three" }, React.createElement(AX.Button, { width: "100%", label: "アグリノート", isDisabled: p.works.length === 0, onClick: () => v.setAgriOpen(true) }), React.createElement(AX.Button, { width: "100%", label: "CSV", isDisabled: p.works.length === 0, onClick: () => p.exportCSV() }), React.createElement(AX.Button, { width: "100%", label: "印刷", isDisabled: v.history.length === 0, onClick: () => window.print() }))))))), v.agriOpen && React.createElement(AgriNoteModal, { works: p.works, resolveWork: p.resolveWork, flash: p.flash, onCancel: () => v.setAgriOpen(false) }), v.workScreen === "field" && workMap(v), React.createElement("section", { id: "print-area" }, v.recSummary.length > 0 && React.createElement("div", { className: "print-only", style: { display: "none" } }, React.createElement("div", { style: S.cardLabel }, dateLabel(p.workDate), " の実績(記録者ごと)"), React.createElement(AxRecorderTable, { v })), workPrintList(v)));
 }
 
 // ═══════════════════ 防除記録タブ(v9.48) ═══════════════════
@@ -10812,9 +10866,7 @@ function SettingsTab(p) {
     disabled: !canUseAstryx(),
     onChange: e => {
       setWorkUi(e.target.value);
-      try {
-        localStorage.setItem("tankmix:workui", e.target.value);
-      } catch (err) {/* 覚えられない端末では、次に開いたときに既定へ戻る */}
+      saveWorkUi(e.target.value);
     },
     style: S.unitSelect
   }, React.createElement("option", {
@@ -11119,7 +11171,7 @@ function SettingsTab(p) {
     desc: "アプリを開いたときの最初の画面です。「調合電卓」では、希釈倍数と総量(または面積×10aあたり散布量)から、各薬剤の必要量と水の量を計算します。薬剤欄の📋ボタンから「登録薬剤」を呼び出せます。前回と同じ組み合わせは「↩ 前回と同じ薬液」で読み込めます。作業タブで決めた薬剤が電卓と違うときは「🚁 ○○の薬剤を使う」が出て、1回で読み込めます。このタブはタンク1杯分を計算する電卓で、記録に残る薬剤は作業タブの「②薬剤」で決めます。「登録薬剤」では、薬剤名・種類・剤型・総使用回数の上限を登録します。"
   }, {
     title: "🚁 作業予定・進捗確認タブ(以下「作業タブ」)",
-    desc: "その日に回る圃場を決め、地図を見ながら実績を入力して送信します。「本日の作業圃場登録」の①圃場 ②薬剤 ③投下量 ④予定を共有 の順に進め、済んだら「決定して次へ」で次の手順が開きます。圃場は「追加」を押した順に入り、地区を選ぶとまとめて追加できます。薬剤は「前回と同じ薬液を使う」「登録薬剤から」「手入力で追加」のどれかで入れ、希釈倍率を確かめます。投下量(L/10a)を入れて「面積から計算して次へ」を押すと、圃場ごとの予定薬液量(面積÷10×投下量)が出ます。④の「作業予定を共有」で、他の端末にも予定が届きます。現場の操作は「作業圃場(地図)」で行います。圃場をタップして「🚗 この圃場へナビ」「✓ 散布済にする」「🚁 実績入力」「− 本日の作業から外す」を選びます。実績入力では散布量を入れます。散布面積は圃場に登録された面積が記録されるので、直すときは圃場一覧の「編集」を使ってください。地図の色は、緑=実施済、赤=未実施、青=前日までに済、黄=対象外です。「✓ 散布済にする」は、予定の散布量をそのまま実散布量として記録します。実際の量が違うときは「🚁 実績を直す」で直してください。前日のやり残しは「直近2日のやり残し ◯圃場を引き継ぐ」で今日に入れられます(薬剤と投下量は入れ直してください)。作業後は「実績を送信」を押します。いちばん下の「記録の書き出し」から、アグリノート転記・CSV出力・印刷ができます。使いにくいときは、設定タブの「作業タブの画面」で以前の画面に戻せます。切り替えても記録は変わりません(以前の画面では、ボタンの名前と並びが少し違います)。現在地は地図に出すためだけに使い、チームの端末・データベース・スプレッドシートには送りません(地図の表示では国土地理院やGoogleと通信します)。"
+    desc: "その日に回る圃場を決め、地図を見ながら実績を入力して送信します。「本日の作業圃場登録」の①圃場 ②薬剤 ③投下量 ④予定を共有 の順に進め、済んだら「圃場を決定して次へ」などのボタンで次の手順が開きます。圃場は「追加」を押した順に入り、地区を選ぶとまとめて追加できます。薬剤は「前回と同じ薬液を使う」「登録薬剤から」「手入力で追加」のどれかで入れ、希釈倍率を確かめます。投下量(L/10a)を入れて「面積から計算して次へ」を押すと、圃場ごとの予定薬液量(面積÷10×投下量)が出ます。④の「作業予定を共有」で、他の端末にも予定が届きます。現場の操作は「作業圃場(地図)」で行います。圃場をタップして「🚗 この圃場へナビ」「✓ 散布済にする」「🚁 実績入力」「− 本日の作業から外す」を選びます。実績入力では散布量を入れます。散布面積は圃場に登録された面積が記録されるので、直すときは圃場一覧の「編集」を使ってください。地図の色は、緑=実施済、赤=未実施、青=前日までに済、黄=対象外です。「✓ 散布済にする」は、予定の散布量をそのまま実散布量として記録します。実際の量が違うときは「🚁 実績を直す」で直してください。前日のやり残しは「直近2日のやり残し ◯圃場を引き継ぐ」で今日に入れられます(薬剤と投下量は入れ直してください)。作業後は「実績を送信」を押します。いちばん下の「記録の書き出し」から、アグリノート転記・CSV出力・印刷ができます。使いにくいときは、設定タブの「作業タブの画面」で以前の画面に戻せます。切り替えても記録は変わりません(以前の画面では、ボタンの名前と並びが少し違います)。現在地は地図に出すためだけに使い、チームの端末・データベース・スプレッドシートには送りません(地図の表示では国土地理院やGoogleと通信します)。"
   }, {
     title: "🗺 圃場登録・圃場一覧タブ(以下「地図タブ」)",
     desc: "衛星写真上で圃場を囲んで登録できます。地図エンジンは設定タブで「無料地図(Leaflet)」と「Google マップ」を切り替えられます(既定は無料地図)。どちらで登録した圃場も共通のデータとして扱われ、エンジンを切り替えても圃場は消えません。「✏ 圃場を囲む」を押してから地図をタップすると頂点が打たれ、打った点はドラッグで位置調整できます。作図パネルの「頂点を追加」をOFFにすると、地図をタップしても頂点が増えません。形を整えている最中に地図を触って離れた場所に点ができるのを防げます(登録済みの圃場をタップして編集を始めたときは最初からOFFです)。頂点を消すときは「🗑 頂点を消す」をONにしてから頂点をタップします。ONの間は全部の頂点が✕になり、タップしたものがその場で消えます(ONの間は「頂点を追加」は自動でOFFになります)。頂点と頂点の間に出る小さな丸をドラッグすると、その辺の途中に頂点を足せるので、四角形以外の形も囲めます(触れただけでは増えません。形を確かめたいときに誤って頂点が増えないようにしてあります)。「↩ 1つ戻す」は追加・移動・削除・挿入を1手ずつ戻せます。3点以上打つと面積が自動計算されます。圃場名を入力して「この圃場を登録」で保存すると圃場マスタにも自動登録されます。無料地図では国土地理院の衛星写真と国土地理院の標準地図(道路・地名)を、Googleマップでは衛星写真と道路・地名を同時表示(hybrid)と地図表示を切り替えられます。「📍 現在地」でGPS位置を地図に表示できます。「🔍 住所・地名を入力して地図を移動」に住所や地名を入れると、その場所へ地図がジャンプします(国土地理院の住所検索を使うためAPIキー不要で、無料地図・Googleマップの両方で使えます)。PC・タブレットでは地図がフルワイドで大きく表示されます。「🚗 ナビ」でGoogleマップアプリのナビが起動します。登録済みの圃場は赤い輪郭で表示されます。衛星写真は緑や茶が大半なので、赤が最も輪郭を追いやすいためです。中の作物の様子が見えるよう、塗りは薄く輪郭は濃くしてあります。拡大すると圃場名・作物名・面積の札が出ます。地図は画面の縦幅いっぱいに自動で広がるので、スクロールせずに全体を見られます。「⛶」を押すと見出しやタブバーも隠して完全な全画面になります。全画面で作図していないときは下の帯に「✏ 圃場を囲む」と「✕ 全画面」が出るので、全画面のまま次の圃場を囲めます(登録した圃場をタップすれば、全画面のまま形を直せます)。作図中は右上の「✕ 全画面をやめる」で戻ります。圃場の一覧は上の「圃場一覧」に切り替えると出ます。一覧は地区ごとに折りたためて検索もでき、見出しの「👁 表示中」を押すとその地区を地図から一時的に消せます(端末には保存されないので、アプリを開き直すと元に戻ります)。各行の👁でも1圃場ずつ切り替えられます。Googleマップを使うには設定タブでAPIキーの登録が必要です。"

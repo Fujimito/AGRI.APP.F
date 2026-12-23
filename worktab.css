@@ -1,7 +1,7 @@
 /* 作業タブの新しい画面(v9.64)の配置。部品そのものの見た目は astryx.css。
    すべて .ax / .ax-sheet の中だけに効かせ、ほかのタブには影響させない。
    決まり: 押せる部分は48px以上(主なボタン56px)、入力欄の文字16px以上、補足13px以上 */
-.ax { display: flex; flex-direction: column; gap: 12px; padding-bottom: 16px; font-size: 16px; line-height: 1.5; color: #1C2B21; }
+.ax { display: flex; flex-direction: column; gap: 12px; padding-bottom: 16px; overflow-anchor: none; font-size: 16px; line-height: 1.5; color: #1C2B21; }
 .ax h2 { font-size: 17px; font-weight: 700; margin: 0; line-height: 1.4; }
 .ax p, .ax-sheet p { margin: 0; }
 .ax-sub { color: #4A5A50; font-size: 14px; line-height: 1.5; }
@@ -12,12 +12,17 @@
 /* index.html の「* { margin: 0 }」が、確認画面を中央に置く余白まで消すので戻す */
 .ax dialog[role="alertdialog"] { margin: auto; }
 
+/* 案内が無いときに、空の枠のぶんのすき間を空けない */
+.ax > [role="status"]:empty { margin-top: -12px; }
+
 .ax-row { display: flex; gap: 8px; align-items: center; }
 .ax-row.end { align-items: flex-end; }
 .ax-row.between { justify-content: space-between; }
 .ax-row > :first-child { min-width: 0; }
 .ax-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .ax-three { display: grid; grid-template-columns: 1.5fr 1fr 1fr; gap: 8px; }
+/* 幅が狭いと「アグリノート」の文字が切れるので、1つ目を上の段に置く */
+@media (max-width: 379px) { .ax-three { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ax-three > :first-child { grid-column: 1 / -1; } }
 
 /* ブラウザ標準の選択欄と日付欄を、部品の入力欄にそろえる */
 .ax-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
@@ -78,6 +83,9 @@
 .ax-list .ax-sub { display: block; }
 /* 圃場の数だけ並ぶので、部品のボタンより軽い標準のボタンを使う */
 .ax-add { flex: none; min-width: 72px; min-height: 48px; padding: 0 14px; border: 1px solid #24693F; border-radius: 8px; background: #fff; color: #24693F; font: inherit; font-weight: 700; cursor: pointer; }
+
+.ax-add.again { border-color: #7D8C80; color: #4A5A50; }
+.ax-added { flex: none; min-height: 48px; display: flex; align-items: center; font-size: 14px; font-weight: 700; color: #24693F; }
 
 .ax-chem { display: flex; flex-direction: column; gap: 10px; border: 1px solid #D3DCCB; border-radius: 8px; padding: 12px; }
 .ax-calc { background: #EDF5EE; border-radius: 8px; padding: 12px; }

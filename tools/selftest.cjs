@@ -37,7 +37,7 @@ const EXPORTS = [
   "EXCLUDED_KEY", "normalizeExcluded", "applyExclusion", "toggleExcluded", "commonNamePrefix",
   "normalizeFieldName", "centerDistanceM", "duplicateFieldGroups", "equivRadiusM",
   "DUP_NEAR_RATIO", "DUP_NEAR_MIN_M", "DUP_AREA_RATIO",
-  "computeMixDose", "normalizeNumText", "workUiOf",
+  "computeMixDose", "normalizeNumText", "tidyNumText", "workUiOf",
   "recordFieldKey", "filterRecords", "summarizeRecords", "fmtChemAmount", "worksToCSV",
   "SB_URL", "SB_KEY", "SB_REPORT_KEYS", "sbStable", "sbHash", "sbGroups", "sbTouch", "sbAdoptRow", "makeSbBackend", "recordRow", "rememberRecordTeam",
 ];
@@ -89,6 +89,8 @@ eq("部品が無いときは以前の画面", t.workUiOf("new", false), "old");
 eq("知らない値は既定にする", t.workUiOf("x", true), "new");
 
 // ── 数字の入力の整え方(v9.64) ──────────────────────────
+eq("句点は小数点、桁区切りは除く", ["0。8", "０。８", "1,000"].map(t.normalizeNumText), ["0.8", "0.8", "1000"]);
+eq("欄を離れたときの整え方", ["1000.", "08", ".5", ".", "", "1.50", "0.8"].map(t.tidyNumText), ["1000", "8", "0.5", "", "", "1.5", "0.8"]);
 eq("数字の整え方", ["０．８", "1.5.2", "8 L", "", null, "-3", ".5", 16].map(t.normalizeNumText), ["0.8", "1.52", "8", "", "", "3", ".5", "16"]);
 
 // ── 面積から薬液量(調合タブ・作業タブ共通) ──────────────
