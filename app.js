@@ -4831,9 +4831,55 @@ function TankViz({
 }
 
 // ═══════════════════ 作業・記録タブ ═══════════════════
-// 作業タブの入口。計算と操作は useWorkTab、画面は WorkTabOld が受け持つ
+// 作業タブの入口(v9.64)。計算と操作は useWorkTab、画面は新(WorkTabNew)と旧(WorkTabOld)のどちらか。
+// 新旧で同じ計算を使うので、切り替えても数字と入力は変わらない
 function WorkTab(p) {
-  return React.createElement(WorkTabOld, p);
+  const old = React.createElement(WorkTabOld, p);
+  if (workUiOf(readWorkUi(), canUseAstryx()) === "old") return old;
+  return React.createElement(WorkUiBoundary, {
+    fallback: old
+  }, React.createElement(WorkTabNew, p));
+}
+
+// どちらの画面を使うか。端末ごとに "tankmix:workui" へ覚える。既定は新しい画面
+function workUiOf(saved, hasAstryx) {
+  return saved === "old" || !hasAstryx ? "old" : "new";
+}
+function readWorkUi() {
+  try {
+    return localStorage.getItem("tankmix:workui");
+  } catch (e) {
+    return null;
+  }
+}
+// 部品が無い(更新の途中で以前の React で開いた)か、部品の見た目に要る CSS の @scope が無い端末では使えない
+const canUseAstryx = () => !!window.Astryx && "CSSScopeRule" in window;
+
+// 新しい画面が描けなかったら、以前の画面を出して知らせる。
+// 設定は書き換えない(次の版で直ったら、また新しい画面が出る)
+class WorkUiBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = {
+      failed: false
+    };
+  }
+  static getDerivedStateFromError() {
+    return {
+      failed: true
+    };
+  }
+  componentDidCatch(e) {
+    console.error("作業タブの新しい画面を表示できなかった", e);
+  }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return React.createElement(React.Fragment, null, React.createElement("p", {
+      style: S.workUiNotice,
+      role: "alert",
+      className: "no-print"
+    }, "新しい画面を表示できなかったため、以前の画面で表示しています。記録は残っています。"), this.props.fallback);
+  }
 }
 
 // 数字の入力をそろえる。全角も受け、数字と小数点以外を除き、2つ目以降の小数点も除く
@@ -5152,8 +5198,118 @@ function useWorkTab(p) {
   };
 }
 
+// 進捗地図。新旧の画面で共用する。「作業圃場」を押したら最初から全画面で開く
+function workMap(v) {
+  const p = v.p;
+  return /*#__PURE__*/React.createElement(ProgressMapTab, {
+    fields: p.fields,
+    works: p.works,
+    workDate: p.workDate,
+    recorder: p.recorder,
+    areaUnitKey: p.areaUnitKey,
+    fetchProgress: p.fetchProgress,
+    // v8.67: 散布済のチェックはこの地図が入り口になった
+    toggleDone: p.toggleDone,
+    // v8.73: 圃場の出し入れも地図からできるようにした
+    addWork: p.addWork,
+    removeWork: p.removeWork,
+    // v8.80: シートにだけ残っている行を片付ける
+    removeServerWorks: p.removeServerWorks,
+    // v8.74: 実績入力も地図から開く。ポップアップ自体は
+    // この上(WorkTab)で出すので、ここでは「開け」と頒むだけ。
+    onReport: w => v.openReport(w),
+    // 地図タブと同じエンジン設定を使う(無料地図 / Googleマップ)
+    mapEngine: p.mapEngine,
+    gmapKey: p.gmapKey,
+    gmapId: p.gmapId,
+    // 地名(ラスター)⇔回転(ベクター)の切替。渡し忘れると切替が無反応になる(v9.44修正)
+    mapVector: p.mapVector,
+    setMapVector: p.setMapVector,
+    pullSec: p.pullSec,
+    active: true,
+    // 「作業圃場」を押したら最初から全画面。地図わきの ✕ で本日の予定へ戻る
+    forceFull: true,
+    onBack: () => v.setWorkScreen("plan")
+  });
+}
+
+// 印刷用の散布記録一覧。画面には出ず、印刷したときだけ出る(#print-area の中に置く)
+function workPrintList(v) {
+  const p = v.p;
+  const history = v.history;
+  return React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    style: {
+      ...S.cardLabel,
+      display: "none"
+    },
+    className: "print-only"
+  }, "散布記録一覧"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "none"
+    },
+    className: "print-only"
+  }, history.length === 0 && /*#__PURE__*/React.createElement("p", {
+    style: S.empty
+  }, "完了した記録はまだありません。"), history.map(w => {
+    const f = p.resolveWork(w);
+    return /*#__PURE__*/React.createElement("div", {
+      key: w.id,
+      style: S.record
+    }, /*#__PURE__*/React.createElement("div", {
+      style: S.recordHead
+    }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("span", {
+      style: S.recordDate,
+      className: "num"
+    }, w.reportDate || w.workDate), /*#__PURE__*/React.createElement("span", {
+      style: {
+        ...S.recordField,
+        marginLeft: 8
+      }
+    }, w.flightGroupId ? "🔗" : "", f.name, f.crop ? "(" + f.crop + ")" : ""), /*#__PURE__*/React.createElement("span", {
+      style: w.synced && w.reportSynced ? S.badgeOk : S.badgePending,
+      className: "no-print"
+    }, w.synced && w.reportSynced ? "✓送信済" : "未送信")), /*#__PURE__*/React.createElement("button", {
+      onClick: () => {
+        if (confirm("この記録を削除しますか？")) p.deleteWork(w.id);
+      },
+      style: {
+        ...S.smallDanger,
+        padding: "6px 12px"
+      },
+      className: "no-print"
+    }, "削除")), /*#__PURE__*/React.createElement("div", {
+      style: S.recordBody
+    }, /*#__PURE__*/React.createElement("div", {
+      style: S.recordTotal,
+      className: "num"
+    }, "実散布 ", /*#__PURE__*/React.createElement("strong", null, dispVol(w.sprayedL, p.volUnitKey), " ", volSuffix(p.volUnitKey)), "(調合 ", fmt(w.totalL, 2), " L ／ 水 ", fmtL(w.waterMl), " L)", w.reportAreaA || f.areaA ? " ／ " + dispArea(w.reportAreaA || f.areaA, p.areaUnitKey) + " " + areaSuffix(p.areaUnitKey) : ""), w.flights && w.flights.length > 1 && /*#__PURE__*/React.createElement("div", {
+      style: S.memoLine,
+      className: "num"
+    }, "🔋 ", w.flights.length, "フライト:", w.flights.map(fl => fmt(fl, 1) + "L").join(" + ")), w.chems.map((c, i) => /*#__PURE__*/React.createElement("div", {
+      key: i,
+      style: S.recordChem,
+      className: "num"
+    }, /*#__PURE__*/React.createElement("span", {
+      style: {
+        ...S.dot,
+        background: SWATCHES[i % SWATCHES.length]
+      }
+    }), c.name, /*#__PURE__*/React.createElement("span", {
+      style: S.tdSub
+    }, formLabel(c.form), "・", c.ratio, "倍"), /*#__PURE__*/React.createElement("span", {
+      style: {
+        marginLeft: "auto",
+        fontWeight: 700
+      }
+    }, fmt(c.ml), (agriAmountUnit(c.form) === "kg" ? " g" : " mL")))), (w.reportMemo || w.memo) && /*#__PURE__*/React.createElement("div", {
+      style: S.memoLine
+    }, "備考:", w.reportMemo || w.memo)));
+  })));
+}
+
 // 以前の画面(v9.63 まで)
 function WorkTabOld(p) {
+  const v = useWorkTab(p);
   const {
     query, setQuery, setReportingId, agriOpen, setAgriOpen, repFlights, repMemo, setRepMemo, setEditingFieldId,
     ef, setEf, ratePerDay, setRatePerDay, setZoneFilter, dayChemsOpen, setDayChemsOpen, workScreen,
@@ -5163,7 +5319,7 @@ function WorkTabOld(p) {
     bulkTargets, setOpenStep, rateSkip, setRateSkip, chemsReady, prepOk, nextPrep, curStep, goNext, sharePlan,
     guide, openReport, setFlight, addFlight, removeFlight, sendReport, saveEditField, activeZone, results,
     orderInToday, editingField, reportingWork
-  } = useWorkTab(p);
+  } = v;
   // 作業タブの表示切替。"list"=作業一覧 / "map"=進捗地図。
   // 作業日と集計は両方で共通に出し、その下だけを差し替える。
   // 選んだ表示は端末に残す(見たい側が人によって違うため)
@@ -5810,36 +5966,7 @@ function WorkTabOld(p) {
       ...S.note,
       marginTop: 4
     }
-  }, "登録した圃場と薬剤を、同じチームの端末へ配ります。"))))), workScreen === "field" && /*#__PURE__*/React.createElement(ProgressMapTab, {
-    fields: p.fields,
-    works: p.works,
-    workDate: p.workDate,
-    recorder: p.recorder,
-    areaUnitKey: p.areaUnitKey,
-    fetchProgress: p.fetchProgress,
-    // v8.67: 散布済のチェックはこの地図が入り口になった
-    toggleDone: p.toggleDone,
-    // v8.73: 圃場の出し入れも地図からできるようにした
-    addWork: p.addWork,
-    removeWork: p.removeWork,
-    // v8.80: シートにだけ残っている行を片付ける
-    removeServerWorks: p.removeServerWorks,
-    // v8.74: 実績入力も地図から開く。ポップアップ自体は
-    // この上(WorkTab)で出すので、ここでは「開け」と頒むだけ。
-    onReport: w => openReport(w),
-    // 地図タブと同じエンジン設定を使う(無料地図 / Googleマップ)
-    mapEngine: p.mapEngine,
-    gmapKey: p.gmapKey,
-    gmapId: p.gmapId,
-    // 地名(ラスター)⇔回転(ベクター)の切替。渡し忘れると切替が無反応になる(v9.44修正)
-    mapVector: p.mapVector,
-    setMapVector: p.setMapVector,
-    pullSec: p.pullSec,
-    active: true,
-    // 「作業圃場」を押したら最初から全画面。地図わきの ✕ で本日の予定へ戻る
-    forceFull: true,
-    onBack: () => setWorkScreen("plan")
-  }), recSummary.length > 0 && /*#__PURE__*/React.createElement("section", {
+  }, "登録した圃場と薬剤を、同じチームの端末へ配ります。"))))), workScreen === "field" && workMap(v), recSummary.length > 0 && /*#__PURE__*/React.createElement("section", {
     style: {
       ...S.card,
       marginTop: 12
@@ -6018,75 +6145,126 @@ function WorkTabOld(p) {
       ...S.smallSecondary,
       opacity: history.length ? 1 : 0.4
     }
-  }, "印刷"))), /*#__PURE__*/React.createElement("div", {
-    style: {
-      ...S.cardLabel,
-      display: "none"
-    },
-    className: "print-only"
-  }, "散布記録一覧"), /*#__PURE__*/React.createElement("div", {
-    style: {
-      display: "none"
-    },
-    className: "print-only"
-  }, history.length === 0 && /*#__PURE__*/React.createElement("p", {
-    style: S.empty
-  }, "完了した記録はまだありません。"), history.map(w => {
-    const f = p.resolveWork(w);
-    return /*#__PURE__*/React.createElement("div", {
-      key: w.id,
-      style: S.record
-    }, /*#__PURE__*/React.createElement("div", {
-      style: S.recordHead
-    }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("span", {
-      style: S.recordDate,
-      className: "num"
-    }, w.reportDate || w.workDate), /*#__PURE__*/React.createElement("span", {
-      style: {
-        ...S.recordField,
-        marginLeft: 8
-      }
-    }, w.flightGroupId ? "🔗" : "", f.name, f.crop ? "(" + f.crop + ")" : ""), /*#__PURE__*/React.createElement("span", {
-      style: w.synced && w.reportSynced ? S.badgeOk : S.badgePending,
-      className: "no-print"
-    }, w.synced && w.reportSynced ? "✓送信済" : "未送信")), /*#__PURE__*/React.createElement("button", {
-      onClick: () => {
-        if (confirm("この記録を削除しますか？")) p.deleteWork(w.id);
-      },
-      style: {
-        ...S.smallDanger,
-        padding: "6px 12px"
-      },
-      className: "no-print"
-    }, "削除")), /*#__PURE__*/React.createElement("div", {
-      style: S.recordBody
-    }, /*#__PURE__*/React.createElement("div", {
-      style: S.recordTotal,
-      className: "num"
-    }, "実散布 ", /*#__PURE__*/React.createElement("strong", null, dispVol(w.sprayedL, p.volUnitKey), " ", volSuffix(p.volUnitKey)), "(調合 ", fmt(w.totalL, 2), " L ／ 水 ", fmtL(w.waterMl), " L)", w.reportAreaA || f.areaA ? " ／ " + dispArea(w.reportAreaA || f.areaA, p.areaUnitKey) + " " + areaSuffix(p.areaUnitKey) : ""), w.flights && w.flights.length > 1 && /*#__PURE__*/React.createElement("div", {
-      style: S.memoLine,
-      className: "num"
-    }, "🔋 ", w.flights.length, "フライト:", w.flights.map(fl => fmt(fl, 1) + "L").join(" + ")), w.chems.map((c, i) => /*#__PURE__*/React.createElement("div", {
-      key: i,
-      style: S.recordChem,
-      className: "num"
-    }, /*#__PURE__*/React.createElement("span", {
-      style: {
-        ...S.dot,
-        background: SWATCHES[i % SWATCHES.length]
-      }
-    }), c.name, /*#__PURE__*/React.createElement("span", {
-      style: S.tdSub
-    }, formLabel(c.form), "・", c.ratio, "倍"), /*#__PURE__*/React.createElement("span", {
-      style: {
-        marginLeft: "auto",
-        fontWeight: 700
-      }
-    }, fmt(c.ml), (agriAmountUnit(c.form) === "kg" ? " g" : " mL")))), (w.reportMemo || w.memo) && /*#__PURE__*/React.createElement("div", {
-      style: S.memoLine
-    }, "備考:", w.reportMemo || w.memo)));
-  })))); // 帯を外したので、その高さぶんの下余白(76px)も不要になった
+  }, "印刷"))), workPrintList(v))); // 帯を外したので、その高さぶんの下余白(76px)も不要になった
   // v9.30: 作業リストの一覧表示をやめたので、それを畳んでいた Fragment も消した
+}
+
+// ═══════════════════ 作業タブの新しい画面(v9.64、Astryx) ═══════════════════
+// 計算と操作は useWorkTab のものを使い、ここでは画面だけを描く。
+// window.Astryx は描くときに見る(読み込み時に見ると、部品が無い端末で全体が止まる)。
+// 配置は worktab.css。部品を足すときは tools/astryx/entry.js に加えて作り直す。
+const AxIcon = ({ n }) => React.createElement(window.Astryx.Icon, { icon: n });
+// 数字の欄。日本語入力の変換中は整えない(途中で書き換えると文字が重なるため)
+function AxNumber({ label, value, placeholder, onChange }) {
+  const [draft, setDraft] = useState(null);
+  return React.createElement(window.Astryx.TextInput, { label, inputMode: "decimal", width: "100%", placeholder, value: draft === null ? String(value == null ? "" : value) : draft, onChange: (t, e) => {
+    if (e.nativeEvent.isComposing) return setDraft(t);
+    setDraft(null);
+    onChange(normalizeNumText(t));
+  }, onCompositionEnd: (e) => {
+    setDraft(null);
+    onChange(normalizeNumText(e.currentTarget.value));
+  } });
+}
+
+// 選択欄はブラウザ標準。電波や端末に左右されず、手袋でも選びやすい
+function AxSelect({ label, value, onChange, options }) {
+  return React.createElement("label", { className: "ax-field" }, React.createElement("span", null, label), React.createElement("select", { value, onChange: (e) => onChange(e.target.value) }, options.map((o) => React.createElement("option", { key: o[0], value: o[0] }, o[1]))));
+}
+
+// 準備の手順1つ分。見出しを押すと開き、もう一度押すと畳む
+function AxStep({ v, k, no, title, summary, children }) {
+  const open = v.curStep === k;
+  const state = v.prepOk[k] ? "ok" : k === v.nextPrep ? "next" : "";
+  return React.createElement("div", { className: "ax-step" }, React.createElement("button", { type: "button", id: "prep-" + k, "aria-expanded": open, className: "ax-step-head", onClick: () => v.setOpenStep(open ? "none" : k) }, React.createElement("span", { className: "ax-no " + state, "aria-hidden": "true" }, state === "ok" ? React.createElement(AxIcon, { n: "check" }) : no), React.createElement("span", { className: "ax-step-txt" }, React.createElement("b", null, title), React.createElement("span", { className: "num" }, summary)), state === "next" && React.createElement(window.Astryx.Badge, { variant: "warning", label: "次はここ" }), React.createElement("span", { className: "ax-chev" }, React.createElement(AxIcon, { n: "chevronDown" }))), open && React.createElement("div", { className: "ax-step-body" }, children));
+}
+
+// ① 圃場
+function AxFieldsStep({ v, onClear }) {
+  const AX = window.Astryx;
+  const { p, dayList } = v;
+  const au = areaSuffix(p.areaUnitKey);
+  const waiting = new Set(v.pendingDayList.map((w) => w.fieldId));
+  const doneToday = new Set(dayList.filter((w) => w.reported).map((w) => w.fieldId));
+  const candidates = v.results.filter((f) => !waiting.has(f.id));
+  const fresh = candidates.filter((f) => !doneToday.has(f.id));
+  return React.createElement(AxStep, { v, k: "fields", no: "1", title: "圃場", summary: dayList.length ? dayList.length + "圃場 ・ " + dispArea(v.sumArea, p.areaUnitKey) + " " + au : "回る圃場を選ぶ" }, dayList.length > 0 && React.createElement("ul", { className: "ax-chips num", "aria-label": "この日の圃場" }, dayList.map((w, i) => {
+    const n = p.resolveWork(w).name || "(名前不明)";
+    return React.createElement("li", { key: w.id, className: w.reported ? "done" : "" }, React.createElement("span", null, i + 1, ". ", n, w.reported ? "(済)" : ""), !w.reported && React.createElement("button", { type: "button", "aria-label": n + "をこの日から外す", onClick: () => p.removeWork(w.id) }, React.createElement(AxIcon, { n: "close" })));
+  })), p.carryOverCount > 0 && React.createElement(AX.Button, { width: "100%", label: "直近" + PROGRESS_CARRY_DAYS + "日のやり残し " + p.carryOverCount + "圃場を引き継ぐ", onClick: () => p.carryOverWorks() }), p.fields.length === 0 ? React.createElement("p", { className: "ax-sub" }, "まだ圃場が登録されていません。「圃場登録・圃場一覧」タブの地図で囲んで登録してください。") : React.createElement(React.Fragment, null, React.createElement("div", { className: (p.areas || []).length > 0 ? "ax-two" : "" }, (p.areas || []).length > 0 && React.createElement(AxSelect, { label: "地区", value: v.activeZone, onChange: v.setZoneFilter, options: [["", "すべての地区"]].concat(p.areas.map((a) => [a, a])) }), React.createElement(AX.TextInput, { label: "圃場を探す", type: "search", value: v.query, placeholder: "名前・作物", width: "100%", onChange: (t) => v.setQuery(t) })), v.activeZone && fresh.length > 0 && React.createElement(AX.Button, { width: "100%", label: "「" + v.activeZone + "」の" + fresh.length + "圃場をまとめて追加", onClick: () => p.addWorks(fresh.map((f) => f.id)) }), candidates.length === 0 ? React.createElement("p", { className: "ax-sub" }, v.query.trim() ? "該当する圃場がありません。" : "追加できる圃場はすべて入っています。") : React.createElement("ul", { className: "ax-list" }, candidates.map((f) => React.createElement("li", { key: f.id }, React.createElement("span", null, React.createElement("b", null, f.name), React.createElement("span", { className: "ax-sub num" }, [f.crop, f.areaA ? dispArea(f.areaA, p.areaUnitKey) + " " + au : "面積未定", doneToday.has(f.id) ? "この日は実績入力済み" : ""].filter(Boolean).join(" ・ "))), React.createElement("button", { type: "button", className: "ax-add", "aria-label": f.name + (doneToday.has(f.id) ? "をもう一度追加" : "を追加"), onClick: () => p.addWork(f.id) }, doneToday.has(f.id) ? "もう一度" : "追加"))))), dayList.length > 0 && React.createElement(React.Fragment, null, React.createElement(AX.Button, { variant: "primary", size: "lg", width: "100%", label: "圃場を決定して次へ", onClick: () => v.goNext("fields") }), React.createElement(AX.Button, { variant: "ghost", width: "100%", label: "この日の圃場をすべて外す", onClick: onClear })));
+}
+
+// ② 薬剤
+function AxChemsStep({ v, onClear }) {
+  const AX = window.Astryx;
+  const { p } = v;
+  const hasLast = !!(p.lastMix && p.lastMix.length > 0);
+  const lastText = hasLast ? p.lastMix.map((c) => (c.name || "無名") + " " + c.ratio + "倍").join(" ／ ") : "";
+  return React.createElement(AxStep, { v, k: "chems", no: "2", title: "薬剤", summary: v.chemsReady ? p.validDayChems.map((c) => c.name + " " + c.ratio + "倍").join(" ／ ") : "名前と希釈倍率を入れる" }, p.dayChems.length === 0 && React.createElement("p", { className: "ax-sub" }, "実績を入れた圃場に、この薬液がそのまま記録されます。"), p.dayChems.map((c) => React.createElement("div", { key: c.id, className: "ax-chem" }, React.createElement("div", { className: "ax-row end" }, React.createElement(AX.TextInput, { label: "薬剤名", value: c.name, placeholder: "登録済みは候補を表示", width: "100%", list: "ax-chemlist", onChange: (t) => p.setDayChemName(c.id, t) }), React.createElement(AX.IconButton, { label: "この薬剤を外す", icon: React.createElement(AxIcon, { n: "close" }), variant: "ghost", onClick: () => p.removeDayChem(c.id) })), React.createElement("div", { className: "ax-two" }, React.createElement(AxSelect, { label: "種類", value: c.use || "other", onChange: (x) => p.updateDayChem(c.id, "use", x), options: USES.map((u) => [u.key, u.label]) }), React.createElement(AxSelect, { label: "剤型", value: c.form, onChange: (x) => p.updateDayChem(c.id, "form", x), options: FORMS.map((f) => [f.key, f.label]) })), React.createElement(AxNumber, { label: "希釈倍率(倍)", value: c.ratio, placeholder: "例: 1000", onChange: (t) => p.updateDayChem(c.id, "ratio", t) }))), React.createElement("datalist", { id: "ax-chemlist" }, p.chemMaster.map((m) => React.createElement("option", { key: m.name, value: m.name }))), React.createElement("div", { className: "ax-two" }, React.createElement(AX.Button, { width: "100%", label: "登録薬剤から", onClick: () => v.setPickForDay(true) }), React.createElement(AX.Button, { width: "100%", label: "手入力で追加", onClick: () => p.addDayChem() })), hasLast && React.createElement(React.Fragment, null, React.createElement(AX.Button, { width: "100%", label: p.dayChems.length === 0 ? "前回と同じ薬液を使う" : "前回の薬液に置き換える", onClick: () => p.fillDayChems(p.lastMix) }), React.createElement("p", { className: "ax-sub num" }, "前回: ", lastText)), v.chemsReady && React.createElement(AX.Button, { variant: "primary", size: "lg", width: "100%", label: "薬剤を決定して次へ", onClick: () => v.goNext("chems") }), p.dayChems.length > 0 && React.createElement(AX.Button, { variant: "ghost", width: "100%", label: "薬剤をすべて消す", onClick: onClear }));
+}
+
+// ③ 投下量
+function AxRateStep({ v }) {
+  const AX = window.Astryx;
+  const { p } = v;
+  const rateOk = parseFloat(v.ratePerDay) > 0;
+  const skipped = v.rateSkip === p.workDate;
+  return React.createElement(AxStep, { v, k: "rate", no: "3", title: "投下量", summary: rateOk ? v.ratePerDay + " L/10a" + (v.needsRateWarning ? "(未計算の圃場あり)" : "") : skipped ? "使わない" : "10aあたりの量を入れる" }, v.dayList.length === 0 ? React.createElement("p", { className: "ax-sub" }, "先に圃場を選んでください。") : React.createElement(React.Fragment, null, React.createElement(AxNumber, { label: "投下量(L/10a)", value: v.ratePerDay, placeholder: "例: 0.8", onChange: v.setRatePerDay }), rateOk && React.createElement("p", { className: "ax-calc num" }, v.rateTargets.length, "圃場 ", fmt(v.rateArea, 2), " a → 薬液 ", React.createElement("b", null, fmt(v.rateTotal, 2), " L"), v.rateSkipReported > 0 && React.createElement("span", null, "実績入力済みの", v.rateSkipReported, "圃場は変わりません"), v.rateSkipNoArea > 0 && React.createElement("span", null, "面積未入力の", v.rateSkipNoArea, "圃場は対象外です")), React.createElement(AX.Button, { variant: "primary", size: "lg", width: "100%", isDisabled: !rateOk, label: "面積から計算して次へ", onClick: () => {
+    p.applyRatePerDay(v.ratePerDay);
+    if (skipped) v.setRateSkip("");
+    v.goNext("rate");
+  } }), React.createElement(AX.Button, { variant: "ghost", width: "100%", label: "この日は投下量を使わない", onClick: () => {
+    v.setRateSkip(p.workDate);
+    v.goNext("rate");
+  } })));
+}
+
+// 散布実績の入力。画面の下から出す
+function AxReport({ v }) {
+  const AX = window.Astryx;
+  const { p, reportingWork: w } = v;
+  const f = w ? p.resolveWork(w) : {};
+  return React.createElement(AX.BottomSheet, { isOpen: !!w, onOpenChange: (o) => {
+    if (!o) v.setReportingId(null);
+  }, purpose: "form", height: "hug", label: "散布実績の入力" }, w && React.createElement("div", { className: "ax-sheet" }, React.createElement("h2", null, w.reported ? "散布実績の修正" : "散布実績の入力"), React.createElement("p", { className: "ax-sub num" }, f.name, " ・ ", f.areaA ? dispArea(f.areaA, p.areaUnitKey) + " " + areaSuffix(p.areaUnitKey) : "面積未設定", parseFloat(w.plannedL) > 0 ? " ・ 予定 " + fmt(w.plannedL, 2) + " L" : ""), v.repFlights.map((x, i) => React.createElement("div", { key: i, className: "ax-row end" }, React.createElement(AxNumber, { label: i + 1 + "回目の散布量(L)", value: x, placeholder: "例: 8", onChange: (t) => v.setFlight(i, t) }), v.repFlights.length > 1 && React.createElement(AX.IconButton, { label: i + 1 + "回目を削除", icon: React.createElement(AxIcon, { n: "close" }), variant: "ghost", onClick: () => v.removeFlight(i) }))), React.createElement(AX.Button, { label: "フライトを追加", onClick: v.addFlight, width: "100%" }), React.createElement("div", { className: "ax-total num" }, "合計 ", React.createElement("b", null, fmt(v.flightSum, 2)), " L"), React.createElement(AX.TextInput, { label: "備考(任意)", value: v.repMemo, placeholder: "残液、中断の理由など", width: "100%", onChange: (t) => v.setRepMemo(t) }), React.createElement("div", { className: "ax-two" }, React.createElement(AX.Button, { label: "キャンセル", size: "lg", width: "100%", onClick: () => v.setReportingId(null) }), React.createElement(AX.Button, { label: "実績を保存", size: "lg", width: "100%", variant: "primary", onClick: v.sendReport }))));
+}
+
+// 作業日と、あとどれだけ残っているか
+function AxSummary({ v }) {
+  const AX = window.Astryx;
+  const { p, dayList } = v;
+  const au = areaSuffix(p.areaUnitKey);
+  const done = dayList.length - v.pendingDayList.length;
+  const week = "日月火水木金土"[(new Date(p.workDate + "T00:00:00")).getDay()];
+  const chemText = p.dayChems.map((c) => (c.name || "(無名)") + (c.ratio ? " " + c.ratio + "倍" : "")).join(" ／ ");
+  return React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, React.createElement("div", { className: "ax-date" }, React.createElement(AX.IconButton, { label: "前の日", icon: React.createElement(AxIcon, { n: "chevronLeft" }), onClick: () => p.setWorkDate(shiftDate(p.workDate, -1)) }), React.createElement("label", { className: "ax-field" }, React.createElement("span", null, "作業日(", week, ")"), React.createElement("input", { type: "date", className: "num", value: p.workDate, onChange: (e) => {
+    if (e.target.value) p.setWorkDate(e.target.value);
+  } })), React.createElement(AX.IconButton, { label: "次の日", icon: React.createElement(AxIcon, { n: "chevronRight" }), onClick: () => p.setWorkDate(shiftDate(p.workDate, 1)) }), React.createElement(AX.Button, { label: "今日", isDisabled: p.workDate === today(), onClick: () => p.setWorkDate(today()) })), dayList.length > 0 && React.createElement(React.Fragment, null, React.createElement("div", { className: "ax-prog" }, React.createElement("div", { className: "ax-rest num" }, v.sprayLeft > 0 ? React.createElement(React.Fragment, null, "あと ", React.createElement("b", null, v.sprayLeft), " 圃場") : React.createElement("b", { className: "fin" }, "この日は完了")), React.createElement("div", { className: "ax-sub num" }, done, " / ", dayList.length, " 圃場 済み")), React.createElement(AX.ProgressBar, { label: "散布の進み具合", isLabelHidden: true, value: done, max: dayList.length }), React.createElement("dl", { className: "ax-nums num" }, React.createElement("div", null, React.createElement("dt", null, "残り面積"), React.createElement("dd", null, dispArea(v.restArea, p.areaUnitKey), React.createElement("small", null, au))), React.createElement("div", null, React.createElement("dt", null, "残り薬液"), React.createElement("dd", null, v.sprayLeft > 0 && !(v.restLiters > 0) ? React.createElement("small", null, "未計算") : React.createElement(React.Fragment, null, dispVol(v.restLiters, p.volUnitKey), React.createElement("small", null, volSuffix(p.volUnitKey))))), React.createElement("div", null, React.createElement("dt", null, "合計面積"), React.createElement("dd", null, dispArea(v.sumArea, p.areaUnitKey), React.createElement("small", null, au))))), chemText && React.createElement("button", { type: "button", className: "ax-chemline num", onClick: () => v.openStepAt("chems") }, React.createElement("span", { className: "ax-sub" }, "薬剤"), React.createElement("span", null, chemText), React.createElement("span", { className: "ax-go" }, React.createElement(AxIcon, { n: "chevronRight" })))));
+}
+
+function WorkTabNew(p) {
+  const v = useWorkTab(p);
+  const [ask, setAsk] = useState("");
+  const AX = window.Astryx;
+  const { dayList, prepOk, guide: g } = v;
+  const rateOk = parseFloat(v.ratePerDay) > 0;
+  const asks = {
+    fields: ["この日の" + dayList.length + "圃場をすべて外しますか?", "実績を入力済みの記録も消えます。圃場の登録は残ります。この操作は取り消せません。", "すべて外す", () => p.removeWorks(dayList.map((w) => w.id))],
+    chems: ["この日の薬剤をすべて消しますか?", "実績を入れて記録済みの薬剤は消えません。", "すべて消す", () => p.clearDayChems()]
+  };
+  const asking = asks[ask] || ["", "", "", () => {
+  }];
+  return React.createElement(React.Fragment, null, React.createElement(AX.InternationalizationProvider, { locale: "ja-JP", messages: { "ja-JP": AX.ja } }, React.createElement(AX.Theme, { theme: AX.agriTheme, mode: "light" }, React.createElement("div", { className: "ax no-print" }, React.createElement(AxReport, { v }), React.createElement(AX.AlertDialog, { isOpen: !!ask, onOpenChange: (o) => {
+    if (!o) setAsk("");
+  }, title: asking[0], description: asking[1], actionLabel: asking[2], cancelLabel: "やめる", onAction: () => {
+    asking[3]();
+    setAsk("");
+  } }), React.createElement(AX.BottomSheet, { isOpen: v.pickForDay, onOpenChange: v.setPickForDay, label: "登録薬剤から追加", height: "hug" }, React.createElement("div", { className: "ax-sheet" }, React.createElement("h2", null, "登録薬剤から追加"), p.chemMaster.length === 0 && React.createElement("p", { className: "ax-sub" }, "登録された薬剤がありません。"), p.chemMaster.map((m) => React.createElement("button", { key: m.name, type: "button", className: "ax-pick", onClick: () => {
+    p.addDayChem(m);
+    v.setPickForDay(false);
+  } }, React.createElement("b", null, m.name), React.createElement("span", { className: "ax-sub" }, useLabel(m.use), " ・ ", formLabel(m.form)))))), React.createElement(AX.SegmentedControl, { label: "表示の切り替え", layout: "fill", value: v.workScreen, onChange: v.setWorkScreen }, React.createElement(AX.SegmentedControlItem, { value: "plan", label: "本日の予定" }), React.createElement(AX.SegmentedControlItem, { value: "field", label: "作業圃場(地図)" })), React.createElement(AxSummary, { v }), !(g.prep && v.prepOpen) && React.createElement(AX.Banner, { status: g.done ? "success" : g.prep ? "warning" : "info", title: g.text, collapsible: false }, (g.acts || []).length > 0 && React.createElement("div", { className: "ax-acts" }, g.acts.map((a) => React.createElement(AX.Button, { key: a[0], label: a[0].replace(/^[☁↩]\s*/, ""), size: a[2] ? "lg" : "md", width: "100%", variant: a[2] ? "primary" : "secondary", isLoading: p.syncing, onClick: () => a[1]() })))), v.dupNames.length > 0 && React.createElement(AX.Banner, { status: "warning", title: "同じ圃場が2件入っています: " + v.dupNames.slice(0, 5).join("、") + (v.dupNames.length > 5 ? " 他" + (v.dupNames.length - 5) + "件" : ""), description: "別の端末と重なった可能性があります。地図で圃場をタップし「本日の作業から外す」で片方を外してください。" }), React.createElement(AX.Card, { padding: 0 }, React.createElement("button", { type: "button", className: "ax-head", "aria-expanded": v.prepOpen, onClick: () => v.setPrepOpen(!v.prepOpen) }, React.createElement("span", null, React.createElement("b", null, "本日の作業圃場登録"), React.createElement("span", { className: "ax-sub num" }, "4項目のうち ", Object.values(prepOk).filter(Boolean).length, "項目 済み")), React.createElement("span", { className: "ax-chev" }, React.createElement(AxIcon, { n: "chevronDown" }))), v.prepOpen && React.createElement(React.Fragment, null, React.createElement(AxFieldsStep, { v, onClear: () => setAsk("fields") }), React.createElement(AxChemsStep, { v, onClear: () => setAsk("chems") }), React.createElement(AxRateStep, { v }), React.createElement(AxStep, { v, k: "share", no: "4", title: "予定を共有", summary: dayList.length === 0 ? "圃場を選ぶと共有できます" : v.planPending === 0 ? "共有済み" : "未共有 " + v.planPending + "件" }, React.createElement("p", { className: "ax-sub" }, "登録した圃場と薬剤を、同じチームの端末へ送ります。"), React.createElement(AX.Button, { variant: "primary", size: "lg", width: "100%", isLoading: p.syncing, isDisabled: v.planPending === 0, label: v.planPending === 0 ? "未共有の予定はありません" : "作業予定を共有(" + v.planPending + "件)", onClick: () => v.sharePlan() })))), v.recSummary.length > 0 && React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, React.createElement("div", { className: "ax-row between" }, React.createElement("h2", null, "記録者ごとの実績"), React.createElement(AX.Button, { size: "sm", label: "CSV", onClick: v.exportSummaryCSV })), React.createElement("table", { className: "ax-table num" }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "記録者"), React.createElement("th", null, "圃場"), React.createElement("th", null, "面積"), React.createElement("th", null, "散布量"))), React.createElement("tbody", null, v.recSummary.map((r) => React.createElement("tr", { key: r.by }, React.createElement("td", null, r.by), React.createElement("td", null, r.fieldCount), React.createElement("td", null, dispArea(r.areaA, p.areaUnitKey), " ", areaSuffix(p.areaUnitKey)), React.createElement("td", null, fmt(r.sprayedL, 2), " L"))))), React.createElement("p", { className: "ax-sub" }, "実績を入れた作業だけを数えています。名前は各端末の「記録者名」で、表記が違うと別の行になります。"))), React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, React.createElement("div", { className: "ax-row between" }, React.createElement("h2", null, "作業後の実績送信"), React.createElement(AX.Badge, { variant: v.resultPending ? "warning" : "neutral", label: "未送信 " + v.resultPending + "件" })), rateOk && v.bulkTargets.length > 0 && React.createElement(React.Fragment, null, React.createElement(AX.Button, { width: "100%", label: "投下量から実績を一括入力(" + v.bulkTargets.length + "圃場)", onClick: () => p.bulkReportFromRate(v.ratePerDay) }), React.createElement("p", { className: "ax-sub" }, "散布済で実散布量が空の圃場だけに入ります。手で入れた値は変わりません。")), React.createElement(AX.Button, { variant: v.resultPending ? "primary" : "secondary", size: "lg", width: "100%", isLoading: p.syncing, isDisabled: v.resultPending === 0, label: v.resultPending === 0 ? "送信する実績はありません" : "実績を送信(" + v.resultPending + "件)", onClick: () => {
+    p.pushResults();
+  } }), React.createElement("p", { className: "ax-sub" }, "電波のある場所で押してください。二重には登録されません。"))), React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, React.createElement("h2", null, "記録の書き出し"), React.createElement("div", { className: "ax-three" }, React.createElement(AX.Button, { width: "100%", label: "アグリノート", isDisabled: p.works.length === 0, onClick: () => v.setAgriOpen(true) }), React.createElement(AX.Button, { width: "100%", label: "CSV", isDisabled: p.works.length === 0, onClick: () => p.exportCSV() }), React.createElement(AX.Button, { width: "100%", label: "印刷", isDisabled: v.history.length === 0, onClick: () => window.print() }))))))), v.agriOpen && React.createElement(AgriNoteModal, { works: p.works, resolveWork: p.resolveWork, flash: p.flash, onCancel: () => v.setAgriOpen(false) }), v.workScreen === "field" && workMap(v), React.createElement("section", { id: "print-area" }, workPrintList(v)));
 }
 
 // ═══════════════════ 防除記録タブ(v9.48) ═══════════════════
@@ -10426,6 +10604,7 @@ function SettingsTab(p) {
   const [showKey, setShowKey] = useState(false);
  // 共有パスワードの伏せ字を一時的に外す
   const [openSec, setOpenSec] = useState({});
+  const [workUi, setWorkUi] = useState(readWorkUi); // 作業タブの画面(新・旧)
   const toggleSec = key => setOpenSec(s => ({
     ...s,
     [key]: !s[key]
@@ -10623,6 +10802,28 @@ function SettingsTab(p) {
   }, u.label)))), /*#__PURE__*/React.createElement("p", {
     style: S.note
   }, "入力は面積=a、薬量=Lで行い、表示だけこの単位に変換されます。1反=10a、1町=100a、1ha=100a。"))), React.createElement("section", {
+    style: S.card
+  }, collapsibleHead("作業タブの画面", openSec.workui, () => toggleSec("workui")), openSec.workui && React.createElement(React.Fragment, null, React.createElement("label", {
+    style: S.areaField
+  }, React.createElement("span", {
+    style: S.smallLabel
+  }, "使う画面"), React.createElement("select", {
+    value: workUiOf(workUi, canUseAstryx()),
+    disabled: !canUseAstryx(),
+    onChange: e => {
+      setWorkUi(e.target.value);
+      try {
+        localStorage.setItem("tankmix:workui", e.target.value);
+      } catch (err) {/* 覚えられない端末では、次に開いたときに既定へ戻る */}
+    },
+    style: S.unitSelect
+  }, React.createElement("option", {
+    value: "new"
+  }, "新しい画面"), React.createElement("option", {
+    value: "old"
+  }, "以前の画面"))), React.createElement("p", {
+    style: S.note
+  }, canUseAstryx() ? "この端末だけの設定です。切り替えても、記録と入力した内容は変わりません。" : "この端末のブラウザは新しい画面に対応していないため、以前の画面を使います。"))), React.createElement("section", {
     style: S.card
   }, collapsibleHead("作物マスタ(圃場登録時に選べる作物)", openSec.crop, () => toggleSec("crop")), openSec.crop && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     style: {
@@ -15082,6 +15283,16 @@ const S = {
     color: "#7A877E",
     padding: "6px 0 0",
     whiteSpace: "nowrap"
+  },
+  workUiNotice: {
+    fontSize: 14,
+    lineHeight: 1.6,
+    color: "#5C3D00",
+    background: "#FFF4D6",
+    border: "1px solid #E0B64A",
+    borderRadius: 8,
+    padding: "10px 12px",
+    margin: "0 0 12px"
   },
   unitSelect: {
     fontSize: 17,

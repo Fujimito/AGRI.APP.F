@@ -43,6 +43,19 @@ const SAMPLE = {
   "tankmix:areamigrated": "1"
 };
 
+// 圃場が入った日の見本。先頭から reported 件は実績入力済み、残りは予定(投下量 0.8 L/10a)
+const TODAY = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date());
+const dayStorage = (fields, { reported }) => ({
+  ...SAMPLE,
+  "tankmix:works": JSON.stringify(fields.map((f, i) => ({
+    id: "ui-d" + i, workDate: TODAY, fieldId: f.id, snapshot: { name: f.name, crop: f.crop, areaA: f.areaA },
+    plannedL: Math.round(f.areaA * 8) / 100, chems: i < reported ? [{ ...CHEMS[0], ratio: "8", ml: 542 }] : [],
+    done: i < reported, reported: i < reported, sprayedL: i < reported ? 4.3 : "", reportDate: i < reported ? TODAY : "", synced: false
+  }))),
+  "tankmix:dayrate": JSON.stringify({ date: TODAY, rate: "0.8" }),
+  "tankmix:daymix": JSON.stringify({ date: TODAY, chems: [{ id: "ui-c1", ...CHEMS[0], ratio: "8" }] })
+});
+
 // リポジトリ(または dir)を配る一時サーバー。dir を差し替えると更新の公開を真似できる
 async function serve(dir) {
   // blocked: 取得に失敗する / hang: 応答が返らない(とても遅い電波) / stale: 別フォルダの古い中身を返す(配信側の控え)
@@ -99,34 +112,192 @@ const versionOf = dir => fs.readFileSync(path.join(dir, "app.js"), "utf8").match
 const supabaseOf = outside => outside.filter(h => h.includes("supabase"));
 
 const TESTS = {
-  // 作業タブ: 圃場 → 薬剤 → 投下量 → 地図で実績
+  // 作業タブ: 圃場 → 薬剤 → 投下量 → 地図で実績。新旧の画面で同じ結果になること
   async flow() {
+    await Promise.all(["new", "old"].map(async ui => {
+      const isNew = ui === "new";
+      const a = await openApp({ storage: { ...SAMPLE, "tankmix:workui": ui } });
+      await a.tab("作業予定");
+      check(ui + " の画面が出る", await a.page.locator(".ax").count(), isNew ? 1 : 0);
+      for (const f of FIELDS) {
+        if (isNew) await a.btn(f.name + "を追加").click();
+        else await a.page.getByText(f.name + "(水稲)", { exact: true }).locator("xpath=../..").getByRole("button", { name: "＋この日へ" }).click();
+      }
+      check(ui + " 追加した圃場", (await a.read("tankmix:works")).map(w => w.snapshot.name), FIELDS.map(f => f.name));
+      await a.btn(isNew ? "圃場を決定して次へ" : "圃場の追加を終えて次へ").click();
+      await a.btn(isNew ? "前回と同じ薬液を使う" : "↩ 前回と同じ(").click();
+      if (isNew) await a.btn("薬剤を決定して次へ").click();
+      // 新しい画面は全角も受ける
+      await (isNew ? a.page.getByLabel("投下量(L/10a)") : a.page.getByPlaceholder("10a", { exact: true })).fill(isNew ? "０．８" : "0.8");
+      await a.btn(isNew ? "面積から計算して次へ" : "面積から一括計算").click();
+      check(ui + " 予定薬液量", (await a.read("tankmix:works")).map(w => w.plannedL), [4.34, 5.13, 5.92]);
+
+      await (isNew ? a.page.getByText("作業圃場(地図)", { exact: true }) : a.btn(/^作業圃場$/)).click();
+      const label = a.page.locator(".field-label .fl-inner", { hasText: "見本1号田" });
+      await label.waitFor();
+      await a.page.waitForTimeout(500); // 地図の寄せが落ち着くまで
+      const openField = async () => { const b = await label.boundingBox(); await a.page.mouse.click(b.x + b.width / 2, b.y + b.height / 2); };
+      await openField();
+      await a.btn("散布済にする").click();
+      const report = a.btn(/実績(入力|を直す)/);
+      if (!await report.isVisible()) await openField();
+      await report.click();
+      await (isNew ? a.page.getByLabel("1回目の散布量(L)") : a.page.getByPlaceholder("散布量")).fill("4.3");
+      await a.btn("実績を保存").click();
+      const w = (await a.read("tankmix:works")).find(x => x.snapshot.name === "見本1号田");
+      check(ui + " 実績", [w.reported, w.sprayedL, w.chems.length], [true, 4.3, 2]);
+      check(ui + " Supabase へ通信していない", supabaseOf(a.outside), []);
+      check(ui + " flow 画面のエラー", a.errors, []);
+      await a.close();
+    }));
+  },
+
+  // 以前の画面にあって試作に無かった機能
+  async parity() {
+    const a = await openApp({ storage: dayStorage(FIELDS, { reported: 1 }) });
+    await a.tab("作業予定");
+    await a.page.locator(".ax-chemline").click();
+    const name = a.page.getByLabel("薬剤名").first();
+    check("薬剤の行を押すと登録欄が開く", await name.isVisible(), true);
+    check("薬剤名の候補", await name.evaluate(el => [...el.list.options].map(o => o.value)), ["見本剤A", "見本剤B"]);
+    const mix = async () => ((await a.read("tankmix:daymix")).chems || []).map(c => c.name + c.ratio);
+    await a.btn("薬剤をすべて消す").click();
+    await a.page.waitForTimeout(500);
+    const dlg = await a.page.locator("dialog[open]").first().boundingBox();
+    check("確認画面が中央に出る", [Math.abs(dlg.x * 2 + dlg.width - 390) < 4, Math.abs(dlg.y * 2 + dlg.height - 844) < 4], [true, true]);
+    await a.btn("やめる").click();
+    check("やめると残る", await mix(), ["見本剤A8"]);
+    await a.btn("前回の薬液に置き換える").click();
+    await a.btn("薬剤を決定して次へ").click();
+    await a.page.waitForTimeout(900);
+    const [hb, pb] = await Promise.all([a.page.locator("header").first().boundingBox(), a.page.locator("#prep-share").boundingBox()]);
+    check("進んだ先の手順の見出しが、上の固定部分に隠れない", pb.y >= hb.y + hb.height - 1, true);
+    await a.page.locator("#prep-chems").click();
+    check("前回の薬液に置き換わる", await mix(), ["見本剤A8", "見本剤B16"]);
+    await a.btn("薬剤をすべて消す").click();
+    await a.btn("すべて消す").last().click();
+    check("すべて消える", await mix(), []);
+    await a.page.locator("#prep-fields").click();
+    await a.btn("見本1号田をもう一度追加").click();
+    check("実績入力済みの圃場をもう一度入れられる", (await a.read("tankmix:works")).length, 4);
+    await a.btn("この日の圃場をすべて外す").click();
+    await a.btn("やめる").click();
+    check("圃場も、やめると残る", (await a.read("tankmix:works")).length, 4);
+
+    await a.page.emulateMedia({ media: "print" });
+    check("印刷: 完了した記録が出る", await a.page.locator("#print-area").getByText("見本1号田").isVisible(), true);
+    check("印刷: ボタンと入力欄が出ない", await a.page.locator("button:visible, input:visible, select:visible").count(), 0);
+    check("parity 画面のエラー", a.errors, []);
+    await a.close();
+  },
+
+  // 幅と、押せる部分の大きさ
+  async layout() {
+    await Promise.all([320, 390, 1024].map(async width => {
+      const a = await openApp({ width, storage: { ...dayStorage(FIELDS, { reported: 1 }), "tankmix:recorder": "見本" } });
+      await a.tab("作業予定");
+      const seen = async where => {
+        const bad = await a.page.evaluate(() => {
+          const out = [];
+          if (document.documentElement.scrollWidth > innerWidth) out.push("横にはみ出す " + document.documentElement.scrollWidth);
+          const root = document.querySelector("dialog[open]") || document.querySelector(".ax");
+          root.querySelectorAll("button, select, input").forEach(el => {
+            if (el.closest('[role="radiogroup"]') || !el.checkVisibility()) return; // 切り替えの内側は例外
+            const box = el.tagName === "INPUT" && el.type !== "date" ? el.parentElement : el;
+            const r = box.getBoundingClientRect();
+            const name = (el.getAttribute("aria-label") || el.textContent || el.labels && el.labels[0] && el.labels[0].textContent || el.tagName).slice(0, 14);
+            if (Math.min(r.height, r.width) < (name === "CSV" && el.closest(".between") ? 44 : 48)) out.push(name + " " + Math.round(r.width) + "x" + Math.round(r.height));
+            if (r.right > innerWidth + 0.5 || r.left < -0.5) out.push(name + " が画面の外");
+            if (el.tagName !== "BUTTON" && parseFloat(getComputedStyle(el).fontSize) < 16) out.push(name + " の文字が小さい");
+          });
+          root.querySelectorAll("*").forEach(el => {
+            if ([...el.childNodes].some(n => n.nodeType === 3 && n.data.trim()) && el.checkVisibility() && el.getBoundingClientRect().width > 1 && parseFloat(getComputedStyle(el).fontSize) < 13) out.push("13px未満: " + el.textContent.slice(0, 12));
+          });
+          return [...new Set(out)];
+        });
+        check(width + "px " + where, bad, []);
+      };
+      await seen("閉じた状態");
+      if (await a.page.locator("#prep-fields").count() === 0) await a.btn(/^本日の作業圃場登録/).click();
+      for (const k of ["fields", "chems", "rate", "share"]) {
+        const head = a.page.locator("#prep-" + k);
+        if (await head.getAttribute("aria-expanded") !== "true") await head.click();
+        await seen(k);
+        // 見た目の確認用に画像を残す(指定したときだけ)
+        if (process.env.UITEST_SHOTS) await a.page.screenshot({ path: path.join(process.env.UITEST_SHOTS, width + "-" + k + ".png"), fullPage: true });
+      }
+      check("layout 画面のエラー", a.errors, []);
+      await a.close();
+    }));
+  },
+
+  // 圃場が170枚ある日。1枚足して一覧に出るまで
+  async many() {
+    const fields = Array.from({ length: 171 }, (_, i) => ({ ...FIELDS[i % 3], id: "ui-m" + i, name: "見本" + (i + 1) + "番" }));
+    const a = await openApp({ storage: { ...dayStorage(fields.slice(0, 170), { reported: 60 }), "tankmix:fields": JSON.stringify(fields) } });
+    await a.tab("作業予定");
+    if (await a.page.locator("#prep-fields").count() === 0) await a.btn(/^本日の作業圃場登録/).click();
+    const head = a.page.locator("#prep-fields");
+    if (await head.getAttribute("aria-expanded") !== "true") await head.click();
+    const ms = await a.page.evaluate(async () => {
+      const t0 = performance.now();
+      document.querySelector('[aria-label="見本171番を追加"]').click();
+      while (!document.querySelector('[aria-label="見本171番をこの日から外す"]')) await new Promise(requestAnimationFrame);
+      return performance.now() - t0;
+    });
+    check("170枚の日に1枚追加して1秒未満(" + Math.round(ms) + "ms)", ms < 1000, true);
+    await a.close();
+  },
+
+  // 新旧の画面で数字が一致する
+  async same() {
+    const texts = await Promise.all(["new", "old"].map(async ui => {
+      const a = await openApp({ storage: { ...dayStorage(FIELDS, { reported: 1 }), "tankmix:workui": ui } });
+      await a.tab("作業予定");
+      const t = (await a.page.locator("#root").innerText()).replace(/\s+/g, "");
+      await a.close();
+      return t;
+    }));
+    // 残り 64.17+74.04a、5.13+5.92L、合計 192.5a
+    check("新しい画面の数字", ["あと2圃場", "138.21", "11.05", "192.5"].filter(n => !texts[0].includes(n)), []);
+    check("以前の画面の数字", ["138.21", "11.05", "192.5"].filter(n => !texts[1].includes(n)), []);
+  },
+
+  // 新旧の画面の切り替えと、新しい画面が壊れたときの備え
+  async switch() {
     const a = await openApp();
     await a.tab("作業予定");
-    for (const f of FIELDS) await a.page.getByText(f.name + "(水稲)", { exact: true }).locator("xpath=../..").getByRole("button", { name: "＋この日へ" }).click();
-    check("追加した圃場", (await a.read("tankmix:works")).map(w => w.snapshot.name), FIELDS.map(f => f.name));
-    await a.btn("圃場の追加を終えて次へ").click();
-    await a.btn("↩ 前回と同じ(").click();
-    await a.page.getByPlaceholder("10a", { exact: true }).fill("0.8");
-    await a.btn("面積から一括計算").click();
-    check("予定薬液量", (await a.read("tankmix:works")).map(w => w.plannedL), [4.34, 5.13, 5.92]);
+    check("既定は新しい画面", await a.page.locator(".ax").count(), 1);
+    await a.btn("見本1号田を追加").click();
+    await a.page.locator("#prep-chems").click();
+    await a.btn("手入力で追加").click();
+    await a.page.getByLabel("薬剤名").fill("見本剤C");
+    await a.page.locator("#prep-rate").click();
+    await a.page.getByLabel("投下量(L/10a)").fill("1.6");
+    const pick = async label => {
+      await a.tab("設定");
+      const sel = a.page.getByLabel("作業タブの画面");
+      if (!await sel.count()) await a.btn("作業タブの画面").click();
+      await a.page.locator("select", { has: a.page.locator('option[value="old"]') }).selectOption({ label });
+      await a.tab("作業予定");
+    };
+    await pick("以前の画面");
+    check("以前の画面になる", await a.page.locator(".ax").count(), 0);
+    const all = await a.page.locator("#root").innerText();
+    check("入力した薬剤が残る", all.includes("見本剤C"), true);
+    await a.btn(/本日の作業圃場登録/).click();
+    await a.page.locator("#prep-rate").click();
+    check("入力した投下量が残る", await a.page.getByPlaceholder("10a", { exact: true }).inputValue(), "1.6");
+    await pick("新しい画面");
+    check("新しい画面に戻る", await a.page.locator(".ax").count(), 1);
+    check("switch 画面のエラー", a.errors, []);
 
-    await a.btn(/^作業圃場$/).click();
-    const label = a.page.locator(".field-label .fl-inner", { hasText: "見本1号田" });
-    await label.waitFor();
-    await a.page.waitForTimeout(500); // 地図の寄せが落ち着くまで
-    const openField = async () => { const b = await label.boundingBox(); await a.page.mouse.click(b.x + b.width / 2, b.y + b.height / 2); };
-    await openField();
-    await a.btn("散布済にする").click();
-    const report = a.btn(/実績(入力|を直す)/);
-    if (!await report.isVisible()) await openField();
-    await report.click();
-    await a.page.getByPlaceholder("散布量").fill("4.3");
-    await a.btn("実績を保存").click();
-    const w = (await a.read("tankmix:works")).find(x => x.snapshot.name === "見本1号田");
-    check("実績", [w.reported, w.sprayedL, w.chems.length], [true, 4.3, 2]);
-    check("Supabase へ通信していない", supabaseOf(a.outside), []);
-    check("flow 画面のエラー", a.errors, []);
+    // 壊れた場合
+    await a.page.evaluate(() => { localStorage.removeItem("tankmix:workui"); window.Astryx = { ...window.Astryx, Card: () => { throw new Error("試験用のエラー"); } }; });
+    await a.tab("設定");
+    await a.tab("作業予定");
+    check("壊れたら以前の画面と知らせ", [await a.page.locator(".ax").count(), await a.page.getByText("新しい画面を表示できなかったため").count(), await a.btn(/本日の作業圃場登録/).isVisible()], [0, 1, true]);
+    check("設定は書き換えない", await a.page.evaluate(() => localStorage.getItem("tankmix:workui")), null);
     await a.close();
   },
 

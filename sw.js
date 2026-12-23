@@ -9,6 +9,8 @@ const CORE_ASSETS = [
   "./index.html",
   "./app.js",
   "./astryx.bundle.js",
+  "./astryx.css",
+  "./worktab.css",
   "./leaflet.js",
   "./leaflet.css",
   // chemdb.json はもう同梱していない(FAMICの利用規約により再配布しない)。

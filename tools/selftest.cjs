@@ -37,7 +37,7 @@ const EXPORTS = [
   "EXCLUDED_KEY", "normalizeExcluded", "applyExclusion", "toggleExcluded", "commonNamePrefix",
   "normalizeFieldName", "centerDistanceM", "duplicateFieldGroups", "equivRadiusM",
   "DUP_NEAR_RATIO", "DUP_NEAR_MIN_M", "DUP_AREA_RATIO",
-  "computeMixDose", "normalizeNumText",
+  "computeMixDose", "normalizeNumText", "workUiOf",
   "recordFieldKey", "filterRecords", "summarizeRecords", "fmtChemAmount", "worksToCSV",
   "SB_URL", "SB_KEY", "SB_REPORT_KEYS", "sbStable", "sbHash", "sbGroups", "sbTouch", "sbAdoptRow", "makeSbBackend", "recordRow", "rememberRecordTeam",
 ];
@@ -55,7 +55,7 @@ const patched = src.replace(RENDER_LINE, "globalThis.__t = { " + EXPORTS.join(",
 const noop = () => {};
 const sandbox = {
   console,
-  React: { createElement: (...a) => ({ __el: a }), useState: noop, useEffect: noop, useRef: noop, useMemo: noop, useLayoutEffect: noop, Fragment: "Fragment" },
+  React: { createElement: (...a) => ({ __el: a }), useState: noop, useEffect: noop, useRef: noop, useMemo: noop, useLayoutEffect: noop, Fragment: "Fragment", Component: function () {} },
   ReactDOM: { createRoot: () => ({ render: noop }) },
   document: { getElementById: () => ({}), querySelector: () => null, createElement: () => ({ style: {}, appendChild: noop }), head: { appendChild: noop }, addEventListener: noop },
   window: { addEventListener: noop, location: { href: "" }, navigator: {} },
@@ -81,6 +81,12 @@ const near = (label, got, want, tol) => {
   if (typeof got === "number" && Math.abs(got - want) <= tol) pass++;
   else fails.push(label + "\n    期待 " + want + " ±" + tol + "\n    実際 " + got);
 };
+
+// ── 作業タブの新旧の画面(v9.64) ──────────────────────────
+eq("既定は新しい画面", t.workUiOf(null, true), "new");
+eq("以前の画面を選んだ", t.workUiOf("old", true), "old");
+eq("部品が無いときは以前の画面", t.workUiOf("new", false), "old");
+eq("知らない値は既定にする", t.workUiOf("x", true), "new");
 
 // ── 数字の入力の整え方(v9.64) ──────────────────────────
 eq("数字の整え方", ["０．８", "1.5.2", "8 L", "", null, "-3", ".5", 16].map(t.normalizeNumText), ["0.8", "1.52", "8", "", "", "3", ".5", "16"]);
@@ -3125,8 +3131,10 @@ sbAsync().then(finish, e => { fails.push("SB送受 例外 " + (e && e.stack || e
   eq("前回と同じ薬剤を手順の中から使える", src.includes('}, "↩ 前回と同じ(",'), true);
   // 実績の一括入力は作業後の欄へ移した(登録欄の中には無い)
   const regStart = src.indexOf('collapsibleHead("本日の作業圃場登録"');
-  const regEnd = src.indexOf('workScreen === "field" && /*#__PURE__*/React.createElement(ProgressMapTab');
+  const regEnd = src.indexOf('workScreen === "field" && workMap(v)');
   eq("実績の一括入力は登録欄の外", regStart > 0 && regEnd > regStart && !src.slice(regStart, regEnd).includes("p.bulkReportFromRate("), true);
+  const newSteps = src.slice(src.indexOf("function AxStep("), src.indexOf("function AxReport("));
+  eq("新しい画面でも、実績の一括入力は登録欄の外", newSteps.length > 1000 && !newSteps.includes("bulkReportFromRate"), true);
   eq("実績の一括入力は作業後の欄にある", src.indexOf("p.bulkReportFromRate(ratePerDay)") > src.indexOf('"作業終了後に実績を送信(未送信 "'), true);
   // 一括で外すボタンは登録済み一覧の下(検索欄の上ではない)
   eq("この日をすべて外すは登録済み一覧の中", /const dayRoster = [\s\S]{0,2500}"🗑 この日をすべて外す\("/.test(src), true);
