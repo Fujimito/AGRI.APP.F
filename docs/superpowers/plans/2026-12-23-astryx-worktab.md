@@ -52,7 +52,7 @@
 
 # 第1段階: v9.63 土台の入れ替え
 
-### 課題1: ブラウザの通し試験を作り、今の動きを記録する
+### Task 1: ブラウザの通し試験を作り、今の動きを記録する
 
 **対象:** 新規 `tools/uitest.cjs`
 
@@ -71,7 +71,7 @@ check("外へ通信していない", supabaseRequests, []);
 - [ ] **手順5:** 今のアプリ(React 18)で流す。`node tools/uitest.cjs` → すべて成功
 - [ ] **手順6:** コミット「ブラウザの通し試験を追加した」
 
-### 課題2: 同梱する2ファイルを作る
+### Task 2: 同梱する2ファイルを作る
 
 **対象:** 新規 `tools/astryx/{package.json,package-lock.json,entry.js,agriTheme.js,build.mjs}`、`astryx.bundle.js`、`astryx.css`。変更 `.gitignore`(`tools/astryx/node_modules/`、`tools/astryx/out/`)、`tools/selftest.cjs`、`THIRD-PARTY-LICENSES.md`
 
@@ -92,7 +92,7 @@ eq("主な緑", /#24693f/i.test(css), true);
 - [ ] **手順6:** `THIRD-PARTY-LICENSES.md` に全文を加える。React・React DOM 19.3.1、scheduler、@astryxdesign/core・theme-neutral、@stylexjs/stylex、@formatjs の3つ(以上 MIT)、intl-messageformat(BSD-3-Clause)、lucide-react(ISC)。全文は各パッケージの同梱ファイルから写す
 - [ ] **手順7:** コミット「React 19 と Astryx の同梱ファイルを追加した」
 
-### 課題3: 土台を入れ替え、更新の途中でも開けるようにする
+### Task 3: 土台を入れ替え、更新の途中でも開けるようにする
 
 **対象:** 変更 `index.html`、`sw.js`、`app.js`(版番号だけ)、`README.md`、`THIRD-PARTY-LICENSES.md`、`tools/selftest.cjs`、`tools/uitest.cjs`。削除 `react.production.min.js`、`react-dom.production.min.js`
 
@@ -121,7 +121,7 @@ eq("以前の React を控えの一覧に入れない", coreAssets.some(f => f.i
 - [ ] **手順8:** 5つのタブを幅390pxと1024pxで撮り、v9.62 と見比べて見た目が同じことを確かめる
 - [ ] **手順9:** コミット「v9.63: 土台を React 19 に入れ替えた」
 
-### 課題4: v9.63 の公開判断
+### Task 4: v9.63 の公開判断
 
 - [ ] **手順1:** PR を出し、見比べた画像と試験の結果を利用者に見せる
 - [ ] **手順2:** 利用者の承認で `main` に取り込む。公開後、実機で「開く → 更新 → 機内モードで開き直す」を利用者に確かめてもらう
@@ -131,7 +131,7 @@ eq("以前の React を控えの一覧に入れない", coreAssets.some(f => f.i
 
 # 第2段階: v9.64 新しい画面
 
-### 課題5: 計算と操作を `useWorkTab` に切り出す
+### Task 5: 計算と操作を `useWorkTab` に切り出す
 
 **対象:** 変更 `app.js`、`tools/selftest.cjs`
 
@@ -152,7 +152,7 @@ eq("数字の整え方", ["０．８", "1.5.2", "8 L", "", null, "-3"].map(t.nor
 - [ ] **手順4:** `selftest` と `uitest` を流す → 既存の試験を変えずに成功
 - [ ] **手順5:** コミット「作業タブの計算と操作を useWorkTab にまとめた」
 
-### 課題6: 新しい画面を作る
+### Task 6: 新しい画面を作る
 
 **対象:** 変更 `app.js`、`index.html`、`sw.js`、`tools/uitest.cjs`。新規 `worktab.css`
 
@@ -180,7 +180,7 @@ eq("数字の整え方", ["０．８", "1.5.2", "8 L", "", null, "-3"].map(t.nor
 - [ ] **手順7:** `index.html` に `astryx.css` と `worktab.css` を加え、`sw.js` の一覧にも入れる。ほかの4つのタブの見た目が変わらないことを、画像で確かめる
 - [ ] **手順8:** すべての試験を流す → 成功。コミット「作業タブの新しい画面を追加した」
 
-### 課題7: 以前の画面との切り替え
+### Task 7: 以前の画面との切り替え
 
 **対象:** 変更 `app.js`、`tools/selftest.cjs`、`tools/uitest.cjs`
 
@@ -200,7 +200,7 @@ eq("部品が無いときは以前の画面", t.workUiOf("new", false), "old");
 - [ ] **手順5:** 試験 `switch` を書く。薬剤名と投下量を入れてから以前の画面に替えると、両方残る。`Astryx.Card` を例外を投げる関数に差し替えると、以前の画面と知らせが出て、設定は `null` のまま
 - [ ] **手順6:** すべての試験を流す → 成功。コミット「作業タブを以前の画面に戻せるようにした」
 
-### 課題8: v9.64 の公開判断
+### Task 8: v9.64 の公開判断
 
 **対象:** 変更 `app.js`(版、使い方ガイド)、`sw.js`、`README.md`。削除 `docs/superpowers/plans/2026-12-23-astryx-worktab-prototype/`
 
