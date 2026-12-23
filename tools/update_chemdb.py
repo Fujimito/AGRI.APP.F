@@ -16,17 +16,16 @@ FAMIC(農林水産消費安全技術センター)が公開する「農薬登録�
     加工物なので、公開リポジトリに同梱して配布する形は取らない。
     そのため chemdb.json は .gitignore に入れてある。
 
-  ★このファイルの用途は「Googleドライブにアップロードするためのファイルを作ること」。
-    生成 → 自分のGoogleドライブにアップロード → ファイルIDを Apps Script の
-    スクリプトプロパティ CHEMDB_FILE_ID に設定 → アプリの設定タブ「農薬データ」から
-    各端末に取り込む、という流れになる(README「農薬データの取り込み」を参照)。
-    手元で生成して自分たちで使うぶんと、公開配布は別の話である点に注意。
+  ★このファイルの用途は「Supabase にアップロードするためのファイルを作ること」。
+    生成 → Supabase の Storage「chemdb」(非公開)にアップロード →
+    各端末がアプリの設定タブ「農薬データ」から取り込む、という流れになる
+    (README の「農薬データ」を参照)。
 
 使い方(リポジトリ直下で):
     python tools/update_chemdb.py
 
-出力先はリポジトリ直下の chemdb.json だが、これは置き場所として都合がよいだけで、
-配布物ではない。コミットせず、Googleドライブへのアップロード用として扱うこと。
+出力先はリポジトリ直下の chemdb.json。配布物ではないのでコミットせず、
+アップロード用として扱うこと。
 
 依存: 標準ライブラリのみ(Python 3.8+)。
 """
@@ -140,7 +139,7 @@ def main():
         json.dump(rows, f, ensure_ascii=False, separators=(",", ":"))
     print("書き出し:", out)
     print("件数:", len(rows), " サイズ:", os.path.getsize(out), "bytes")
-    print("※ sw.js の CACHE_VERSION を上げてから配布してください(更新をキャッシュに反映させるため)。")
+    print("※ Supabase の Storage「chemdb」にアップロードしてください。コミットはしないでください。")
 
 
 if __name__ == "__main__":

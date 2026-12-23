@@ -866,15 +866,15 @@ const F2 = {
 
   // ── 別のチームの作業は混ぜない ──
   const beforeNct = lg.getLastRow();
-  post(ctx, { type: "pushWorks", team: "NCT", items: [mk(201, "2026-08-20", true, "前川", "他所の田")] });
+  post(ctx, { type: "pushWorks", team: "TEAM1", items: [mk(201, "2026-08-20", true, "前川", "他所の田")] });
   const other = post(ctx, { type: "ledgerRebuild", team: TEAM });
   eq("別チームは足さない", other.added, 0);
-  // v9.13 から pushWorks も台帳を書くので、この時点で NCT の行は
+  // v9.13 から pushWorks も台帳を書くので、この時点で TEAM1 の行は
   // もう台帳にある。ledgerRebuild_ 単体でも「そのチームの足りない行」を
   // 見つけられることを確かめるため、pushWorks が足した分をいったん消す
-  eq("pushWorks だけで NCT の行が増える(前提の確認)", lg.getLastRow(), beforeNct + 1);
+  eq("pushWorks だけで TEAM1 の行が増える(前提の確認)", lg.getLastRow(), beforeNct + 1);
   lg.deleteRows(beforeNct + 1, 1);
-  const nct = post(ctx, { type: "ledgerRebuild", team: "NCT", dryRun: true });
+  const nct = post(ctx, { type: "ledgerRebuild", team: "TEAM1", dryRun: true });
   eq("そのチームで呼べば足りない行が見える", nct.added, 1);
 
   // ── シートの行数を超えても落ちない ──
@@ -910,7 +910,7 @@ const F2 = {
     // record は Task3 で消したので、pushWorks(→ledgerSyncWorks_)で
     // 直接台帳へ書かせる(これも自動で台帳を書く経路なので、record より
     // むしろ素直に再現できる)
-    post(ctx, { type: "pushWorks", team: "NCT",
+    post(ctx, { type: "pushWorks", team: "TEAM1",
                 items: [mk(8801, "2026-08-20", false, "前川", '=IMPORTXML("http://x","//y")')] });
     const row = lg.getLastRow();
     eq("入れた時点では数式ではない", lg._isFormulaAt(row, 5), false);
@@ -963,7 +963,7 @@ const F2 = {
 
   // 台帳にしか無い行を3種類足す。消してよいのはチーム一致の1件だけ
   lg().appendRow(["", "9999", "2026-09-06", "藤本", "凍った田", "", 12, 0, "", 0, 0, "", "調合済", "", "", TEAM]);
-  lg().appendRow(["", "8888", "2026-09-06", "前川", "他所の田", "", 12, 0, "", 0, 0, "", "調合済", "", "", "NCT"]);
+  lg().appendRow(["", "8888", "2026-09-06", "前川", "他所の田", "", 12, 0, "", 0, 0, "", "調合済", "", "", "TEAM1"]);
   lg().appendRow(["", "7777", "2026-09-06", "誰か", "古い田", "", 12, 0, "", 0, 0, "", "調合済", "", "", ""]);
   eq("前提: 余分な行を3件足した", lg().getLastRow(), baseRows + 3);
 
@@ -1081,7 +1081,7 @@ const F2 = {
   eq("薬剤名: 中身も変わらない", cs.getRange(2, 3).getValue(), EVIL);
 
   // 別チームの行も同じ書き戻しに乗る。自分のチームの押し込みで再点火しないこと
-  post(ctx, { type: "pushFields", team: "NCT",
+  post(ctx, { type: "pushFields", team: "TEAM1",
               items: [Object.assign({}, F1, { id: 2003, name: EVIL })] });
   const nctRow = fs.getLastRow();
   post(ctx, { type: "pushFields", team: TEAM,
@@ -1811,7 +1811,7 @@ const F2 = {
   // 端末がもともとシートへ送っていた行(古いもの・新しいもの)
   const w = (id, extra) => Object.assign({ id: id, workDate: "2026-09-07", fieldId: 7, fieldName: "嘉島", status: "planned",
     plannedL: 30, sprayedL: 0, chems: [], by: "藤本", deviceId: "d1", updatedAt: "2026-09-07T01:00:00.000Z" }, extra || {});
-  post(ctx, { type: "pushWorks", team: "NCT", items: [w(1, { memo: "シートが古い" }), w(2, { memo: "シートが新しい", updatedAt: "2026-10-01T00:00:00.000Z" }), w(3, { memo: "同じ" })] });
+  post(ctx, { type: "pushWorks", team: "TEAM1", items: [w(1, { memo: "シートが古い" }), w(2, { memo: "シートが新しい", updatedAt: "2026-10-01T00:00:00.000Z" }), w(3, { memo: "同じ" })] });
   add("works", 1, w(1, { memo: "Supabaseで直した", updatedAt: "2026-12-01T00:00:00.000Z" }));
   add("works", 2, w(2, { memo: "Supabaseが古い", updatedAt: "2026-09-08T00:00:00.000Z" }));
   add("works", 3, w(3, { memo: "同じ" }));
@@ -1823,37 +1823,37 @@ const F2 = {
   add("works", 5, { id: 5, updatedAt: "2026-12-02T00:00:00.000Z" }, true);
   const r1 = ctx.read("installSheetSync()");
   eq("写し トリガーを1つ入れる", trig.map(t => t.getHandlerFunction()), ["syncFromSupabase"]);
-  eq("写し 匿名で入ってチームに参加", [signups, joins], [1, ["NCT"]]);
+  eq("写し 匿名で入ってチームに参加", [signups, joins], [1, ["TEAM1"]]);
   const wk = ctx.SHEET_STATE.getSheetByName("作業");
   const memoCol = ctx.read("WORK_HEADERS").indexOf("備考");
   const memos = {};
   wk.getRange(2, 1, wk.getLastRow() - 1, ctx.read("WORK_HEADERS").length).getValues().forEach(r => { memos[String(r[0])] = r; });
   eq("写し Supabaseが新しい行は上書き・シートが新しい行は残す", [memos["1"][memoCol], memos["2"][memoCol], memos["3"][memoCol]], ["Supabaseで直した", "シートが新しい", "同じ"]);
   eq("写し シートに無かった行を足す", !!memos["4"], true);
-  eq("写し 件数(同じ編集日時の行は書き直さない)", [r1.teams.NCT.works, r1.teams.NCT.fields, r1.teams.NCT.chems], [3, 1, 1]);
-  eq("写し 散布済は台帳にも載る", r1.teams.NCT.ledgerAdded, 1);
-  eq("写し どこまで写したかを覚える", ctx.SCRIPT_PROPS["SB_SYNC_CURSOR:NCT"], String(rev));
+  eq("写し 件数(同じ編集日時の行は書き直さない)", [r1.teams.TEAM1.works, r1.teams.TEAM1.fields, r1.teams.TEAM1.chems], [3, 1, 1]);
+  eq("写し 散布済は台帳にも載る", r1.teams.TEAM1.ledgerAdded, 1);
+  eq("写し どこまで写したかを覚える", ctx.SCRIPT_PROPS["SB_SYNC_CURSOR:TEAM1"], String(rev));
   // 2回目: 変わっていなければ何も書かない。鍵は入れ直しで更新する
   const r2 = ctx.read("syncFromSupabase()");
-  eq("写し 2回目は続きから(何も書かない)", [r2.teams.NCT.works, r2.teams.NCT.fields, signups, refreshes], [0, 0, 1, 1]);
+  eq("写し 2回目は続きから(何も書かない)", [r2.teams.TEAM1.works, r2.teams.TEAM1.fields, signups, refreshes], [0, 0, 1, 1]);
   eq("写し 更新用の鍵を覚え直す", ctx.SCRIPT_PROPS.SB_SYNC_RT, "rt1+");
   // 新しい変更が多いときは何回かに分けて読む
   pageSize = 2;
   for (let i = 10; i < 15; i++) add("works", i, w(i, { updatedAt: "2026-12-03T00:00:00.000Z" }));
   const r3 = ctx.read("syncFromSupabase()");
-  eq("写し 多いときは分けて全部読む", [r3.teams.NCT.works, ctx.SCRIPT_PROPS["SB_SYNC_CURSOR:NCT"]], [5, String(rev)]);
+  eq("写し 多いときは分けて全部読む", [r3.teams.TEAM1.works, ctx.SCRIPT_PROPS["SB_SYNC_CURSOR:TEAM1"]], [5, String(rev)]);
   // 鍵が使えなくなっていたら入り直す
   ctx.SCRIPT_PROPS.SB_SYNC_RT = "bad";
   ctx.read("syncFromSupabase()");
   eq("写し 鍵が使えなければ匿名で入り直す", signups, 2);
   // 止まっていたら例外(実行履歴に残る)で、位置は進めない
-  const cur = ctx.SCRIPT_PROPS["SB_SYNC_CURSOR:NCT"];
+  const cur = ctx.SCRIPT_PROPS["SB_SYNC_CURSOR:TEAM1"];
   add("works", 20, w(20, { updatedAt: "2026-12-04T00:00:00.000Z" }));
   down = true;
   let threw = false;
   try { ctx.read("syncFromSupabase()"); } catch (e) { threw = true; }
   down = false;
-  eq("写し Supabaseが止まっていたら例外で、位置は進めない", [threw, ctx.SCRIPT_PROPS["SB_SYNC_CURSOR:NCT"]], [true, cur]);
+  eq("写し Supabaseが止まっていたら例外で、位置は進めない", [threw, ctx.SCRIPT_PROPS["SB_SYNC_CURSOR:TEAM1"]], [true, cur]);
   // 写すチームをプロパティで絞る
   ctx.SCRIPT_PROPS.SB_SYNC_TEAMS = " ABC , ";
   joins = [];
@@ -1862,7 +1862,7 @@ const F2 = {
   ctx.read("removeSheetSync()");
   eq("写し 外すとトリガーが消える", trig.length, 0);
   // 端末からの押し込みは今までどおり、同じ編集日時でも書き直す
-  const rp = post(ctx, { type: "pushWorks", team: "NCT", items: [w(3, { memo: "同じ" })] });
+  const rp = post(ctx, { type: "pushWorks", team: "TEAM1", items: [w(3, { memo: "同じ" })] });
   eq("押し込み 同じ編集日時でも上書き(従来どおり)", rp.updated, 1);
 }
 

@@ -79,7 +79,7 @@
 <text x="1138" y="782" font-size="16" fill="#1C2B21" text-anchor="start">国土地理院：地図タイル・住所検索</text>
 <text x="1138" y="809" font-size="16" fill="#1C2B21" text-anchor="start">Google マップ（任意）：</text>
 <text x="1138" y="836" font-size="16" fill="#1C2B21" text-anchor="start">APIキーを端末ごとに設定</text>
-<text x="1138" y="863" font-size="16" fill="#1C2B21" text-anchor="start">作業者の現在地は送信しません</text>
+<text x="1138" y="863" font-size="16" fill="#1C2B21" text-anchor="start">現在地はチームやDBに送りません</text>
 <rect x="40" y="945" width="1507" height="135" rx="10" fill="#F6E4E0" stroke="#9A3B26" stroke-width="2"/>
 <text x="58" y="977" font-size="19" fill="#1C2B21" text-anchor="start" font-weight="700">気をつけること</text>
 <text x="58" y="1007" font-size="16" fill="#1C2B21" text-anchor="start">チームコードを知っている人は、そのチームの記録を読み書きできます。推測されにくい文字列にして、外部に知らせないでください。</text>
