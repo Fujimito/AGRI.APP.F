@@ -58,18 +58,18 @@
 
 **渡すもの:** `node tools/uitest.cjs [試験名]`。失敗があれば終了コード1。中で使う関数は `openApp({ width, storage, dir })`(見本データを入れて開く)と `check(name, got, want)`
 
-- [ ] **手順1:** `openApp` を作る。リポジトリを一時サーバーで配り、`localhost` 以外の通信をすべて止めて宛先を記録する。`localStorage` の `tankmix:` に圃場3枚(54.29a、64.17a、74.04a)、薬剤2つ、`tankmix:lastmix`(8倍と16倍)を入れる。圃場名と薬剤名は「見本1号田」「見本剤A」のような架空のものにする
-- [ ] **手順2:** 試験 `flow` を書く。圃場3枚を追加 → 前回の薬液 → 投下量 0.8 → 一括計算。保存された値を確かめる
+- [x] **手順1:** `openApp` を作る。リポジトリを一時サーバーで配り、`localhost` 以外の通信をすべて止めて宛先を記録する。`localStorage` の `tankmix:` に圃場3枚(54.29a、64.17a、74.04a)、薬剤2つ、`tankmix:lastmix`(8倍と16倍)を入れる。圃場名と薬剤名は「見本1号田」「見本剤A」のような架空のものにする
+- [x] **手順2:** 試験 `flow` を書く。圃場3枚を追加 → 前回の薬液 → 投下量 0.8 → 一括計算。保存された値を確かめる
 
 ```js
 check("予定薬液量", works.map(w => w.plannedL), [4.34, 5.13, 5.92]);
 check("外へ通信していない", supabaseRequests, []);
 ```
 
-- [ ] **手順3:** 続けて、地図で見本1号田を散布済にし、実績 4.3 L を保存する。`reported === true`、`sprayedL === 4.3`、`chems.length === 2` を確かめる
-- [ ] **手順4:** 試験 `tabs` を書く。5つのタブを開き、調合電卓で総量を20に変える、設定で面積の単位を反にする、圃場一覧を開く、防除記録の期間を全期間にする。画面のエラー(`pageerror`)が0件であること
-- [ ] **手順5:** 今のアプリ(React 18)で流す。`node tools/uitest.cjs` → すべて成功
-- [ ] **手順6:** コミット「ブラウザの通し試験を追加した」
+- [x] **手順3:** 続けて、地図で見本1号田を散布済にし、実績 4.3 L を保存する。`reported === true`、`sprayedL === 4.3`、`chems.length === 2` を確かめる
+- [x] **手順4:** 試験 `tabs` を書く。5つのタブを開き、調合電卓で総量を20に変える、設定で面積の単位を反にする、圃場一覧を開く、防除記録の期間を全期間にする。画面のエラー(`pageerror`)が0件であること
+- [x] **手順5:** 今のアプリ(React 18)で流す。`node tools/uitest.cjs` → すべて成功
+- [x] **手順6:** コミット「ブラウザの通し試験を追加した」
 
 ### Task 2: 同梱する2ファイルを作る
 
@@ -77,7 +77,7 @@ check("外へ通信していない", supabaseRequests, []);
 
 **渡すもの:** `window.React`、`window.ReactDOM = { createRoot, flushSync }`、`window.Astryx = { Theme, agriTheme, InternationalizationProvider, ja, Button, IconButton, Icon, Card, SegmentedControl, SegmentedControlItem, TextInput, Banner, ProgressBar, Badge, Token, AlertDialog, BottomSheet }`
 
-- [ ] **手順1:** `tools/selftest.cjs` に失敗する試験を書く
+- [x] **手順1:** `tools/selftest.cjs` に失敗する試験を書く
 
 ```js
 eq("同梱2ファイルは gzip 後 400KB 以下", gz("astryx.bundle.js") + gz("astryx.css") <= 400000, true);
@@ -85,12 +85,12 @@ eq("明暗を切り替える色が残っていない", css.includes("light-dark(
 eq("主な緑", /#24693f/i.test(css), true);
 ```
 
-- [ ] **手順2:** `package.json` に「使うもの」の版を、`^` を付けずに書く
-- [ ] **手順3:** `agriTheme.js` を書く。`neutralTheme` を継ぎ、試作の値を使う(高さ 44/48/56px、文字の基準16px、緑 `#24693F`、枠 `#7D8C80`、本文 `#1C2B21`、補足 `#4A5A50`)。`colorModes = ['light']`
-- [ ] **手順4:** `build.mjs` を書く。順に、`astryx theme build`、esbuild(`iife`、圧縮、`NODE_ENV="production"`)、CSS の結合。CSS はコメントを消し、`light-dark(A, B)` を括弧の対応を見て `A` に置き換える。`reset.css` は入れない。日本語の文言は、使う部品の分だけにする
-- [ ] **手順5:** 作って試験を流す。`cd tools/astryx && npm ci && node build.mjs`、続けて `node tools/selftest.cjs` → 成功。もう一度作り、`git diff --stat` に差が出ないこと
-- [ ] **手順6:** `THIRD-PARTY-LICENSES.md` に全文を加える。React・React DOM 19.3.1、scheduler、@astryxdesign/core・theme-neutral、@stylexjs/stylex、@formatjs の3つ(以上 MIT)、intl-messageformat(BSD-3-Clause)、lucide-react(ISC)。全文は各パッケージの同梱ファイルから写す
-- [ ] **手順7:** コミット「React 19 と Astryx の同梱ファイルを追加した」
+- [x] **手順2:** `package.json` に「使うもの」の版を、`^` を付けずに書く
+- [x] **手順3:** `agriTheme.js` を書く。`neutralTheme` を継ぎ、試作の値を使う(高さ 44/48/56px、文字の基準16px、緑 `#24693F`、枠 `#7D8C80`、本文 `#1C2B21`、補足 `#4A5A50`)。`colorModes = ['light']`
+- [x] **手順4:** `build.mjs` を書く。順に、`astryx theme build`、esbuild(`iife`、圧縮、`NODE_ENV="production"`)、CSS の結合。CSS はコメントを消し、`light-dark(A, B)` を括弧の対応を見て `A` に置き換える。`reset.css` は入れない。日本語の文言は、使う部品の分だけにする
+- [x] **手順5:** 作って試験を流す。`cd tools/astryx && npm ci && node build.mjs`、続けて `node tools/selftest.cjs` → 成功。もう一度作り、`git diff --stat` に差が出ないこと
+- [x] **手順6:** `THIRD-PARTY-LICENSES.md` に全文を加える。React・React DOM 19.3.1、scheduler、@astryxdesign/core・theme-neutral、@stylexjs/stylex、@formatjs の3つ(以上 MIT)、intl-messageformat(BSD-3-Clause)、lucide-react(ISC)。全文は各パッケージの同梱ファイルから写す
+- [x] **手順7:** コミット「React 19 と Astryx の同梱ファイルを追加した」
 
 ### Task 3: 土台を入れ替え、更新の途中でも開けるようにする
 
@@ -98,28 +98,28 @@ eq("主な緑", /#24693f/i.test(css), true);
 
 **受け取るもの:** 課題2の `astryx.bundle.js`
 
-- [ ] **手順1:** `tools/selftest.cjs` に失敗する試験を書く
+- [x] **手順1:** `tools/selftest.cjs` に失敗する試験を書く
 
 ```js
 eq("index.html が読むファイルは全部控える", scriptAndCssFiles(html).filter(f => !coreAssets.includes(f)), []);
 eq("以前の React を控えの一覧に入れない", coreAssets.some(f => f.includes("react")), false);
 ```
 
-- [ ] **手順2:** `tools/uitest.cjs` に試験 `update` を書く。v9.62(`git show cd68f78:<ファイル>`)を入れて記録を1件作り、今の版に差し替える。次の2通りで、サーバーを止めて開き直す
+- [x] **手順2:** `tools/uitest.cjs` に試験 `update` を書く。v9.62(`git show cd68f78:<ファイル>`)を入れて記録を1件作り、今の版に差し替える。次の2通りで、サーバーを止めて開き直す
   - 更新が完了 → 今の版で起動し、記録が1件残る
   - `astryx.bundle.js` の取得だけ失敗 → 起動し、記録が1件残る
-- [ ] **手順3:** 流して失敗を確かめる。`node tools/uitest.cjs update`
-- [ ] **手順4:** `index.html` を変える。React の2行を `astryx.bundle.js` に替え、直後に次を置く
+- [x] **手順3:** 流して失敗を確かめる。`node tools/uitest.cjs update`
+- [x] **手順4:** `index.html` を変える。React の2行を `astryx.bundle.js` に替え、直後に次を置く
 
 ```html
 <script>if(!window.ReactDOM)document.write('<script src="./react.production.min.js"><\/script><script src="./react-dom.production.min.js"><\/script>')</script>
 ```
 
-- [ ] **手順5:** `sw.js` を変える。一覧を差し替え、`fetch` の処理は「控えにあればそれを返し、裏で取り直さない。無ければ取得して返すだけで、控えには書かない」とする。新しい版は `install` だけで取り込む
-- [ ] **手順6:** 版を v9.63 にし、`README.md` のファイル構成とライセンスの表を直す(古い React と Modernizr の項を消す)
-- [ ] **手順7:** `selftest`、`gastest`、`uitest` をすべて流す → 成功。課題1の数字が変わらないこと
-- [ ] **手順8:** 5つのタブを幅390pxと1024pxで撮り、v9.62 と見比べて見た目が同じことを確かめる
-- [ ] **手順9:** コミット「v9.63: 土台を React 19 に入れ替えた」
+- [x] **手順5:** `sw.js` を変える。一覧を差し替え、`fetch` の処理は「控えにあればそれを返し、裏で取り直さない。無ければ取得して返し、控えに入れる(`images/` は一覧に無く、今もこの形で圏外に備えているため)」とする。新しい版は `install` だけで取り込む
+- [x] **手順6:** 版を v9.63 にし、`README.md` のファイル構成とライセンスの表を直す(古い React と Modernizr の項を消す)
+- [x] **手順7:** `selftest`、`gastest`、`uitest` をすべて流す → 成功。課題1の数字が変わらないこと
+- [x] **手順8:** 5つのタブを幅390pxと1024pxで撮り、v9.62 と見比べて見た目が同じことを確かめる
+- [x] **手順9:** コミット「v9.63: 土台を React 19 に入れ替えた」
 
 ### Task 4: v9.63 の公開判断
 

@@ -9,7 +9,9 @@
 "use strict";
 const fs = require("fs");
 const http = require("http");
+const os = require("os");
 const path = require("path");
+const { execSync } = require("child_process");
 const { chromium } = require("playwright");
 
 const ROOT = path.join(__dirname, "..");
@@ -80,6 +82,16 @@ async function openApp({ width = 390, storage = SAMPLE, dir = ROOT, sw = false }
   const close = async () => { await ctx.close(); server.close(); };
   return { page, server, errors, outside, read, tab, btn, close };
 }
+// 更新の試験用に、アプリ一式を一時フォルダへ置く。rev を渡すと、その時点の版を取り出す
+const APP_FILES = "*.html *.js *.css *.json *.png images";
+const temps = [];
+function appCopy(rev) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "agri-uitest-"));
+  temps.push(d);
+  execSync(rev ? `git archive ${rev} | tar -x -C "${d}"` : `cp -r ${APP_FILES} "${d}"`, { cwd: ROOT, shell: "/bin/bash" });
+  return d;
+}
+const versionOf = dir => fs.readFileSync(path.join(dir, "app.js"), "utf8").match(/APP_VERSION = "(v[\d.]+)"/)[1];
 const supabaseOf = outside => outside.filter(h => h.includes("supabase"));
 
 const TESTS = {
@@ -138,6 +150,59 @@ const TESTS = {
     check("単位が作業タブに反映", await a.page.getByText("5.43 反").first().isVisible(), true);
     check("tabs 画面のエラー", a.errors, []);
     await a.close();
+  },
+
+  // 公開中の版からの更新。途中で圏外になっても開けて、記録が残ること
+  async update() {
+    const OLD = "cd68f78"; // v9.62
+    const now = versionOf(ROOT);
+    const work = { id: "ui-w1", date: "2026-08-01", fieldId: "ui-f1", snapshot: { name: "見本1号田", crop: "水稲", areaA: 54.29 },
+      chems: [], plannedL: 4.34, sprayedL: 4.3, done: true, reported: true };
+    const storage = { ...SAMPLE, "tankmix:works": JSON.stringify([work]) };
+    const run = async (label, from, to, blocked, want) => {
+      const a = await openApp({ dir: from, storage, sw: true });
+      const reload = async () => { await a.page.reload().catch(() => {}); await a.page.waitForLoadState("load").catch(() => {}); };
+      await a.page.evaluate(() => navigator.serviceWorker.ready);
+      await reload();
+      await a.page.locator(".app-tabbar").waitFor();
+      a.server.blocked = blocked;
+      a.server.dir = to;
+      await reload();
+      // 裏での取り直しと、更新後の自動の再読み込みが終わるまで待つ
+      await a.page.waitForTimeout(3000);
+      a.server.down = true;
+      a.errors.length = 0;
+      await reload();
+      const opened = await a.page.locator(".app-tabbar").waitFor({ timeout: 5000 }).then(() => true, () => false);
+      check(label + ": 圏外で開く", opened, true);
+      if (opened) {
+        check(label + ": 版", (await a.page.locator("body").innerText()).match(/v9\.\d+/)?.[0], want);
+        check(label + ": 記録が残る", (await a.read("tankmix:works")).map(w => [w.id, w.sprayedL]), [["ui-w1", 4.3]]);
+      }
+      const mixed = await a.page.evaluate(async () => {
+        const out = [];
+        for (const k of await caches.keys()) {
+          const r = await (await caches.open(k)).match("./app.js");
+          if (r) out.push([k.replace("tankmix-", ""), (await r.text()).match(/APP_VERSION = "(v[\d.]+)"/)[1]]);
+        }
+        return out;
+      });
+      await a.close();
+      return mixed;
+    };
+    const old = appCopy(OLD), cur = appCopy(), next = appCopy();
+    for (const f of ["app.js", "sw.js"]) {
+      const p = path.join(next, f);
+      fs.writeFileSync(p, fs.readFileSync(p, "utf8").replaceAll(now, "v9.999"));
+    }
+    const [, , mixed] = await Promise.all([
+      run("v9.62 から、更新が完了", old, cur, [], now),
+      run("v9.62 から、部品だけ届かない", old, cur, ["astryx.bundle.js"], now),
+      run("次の版へ、途中で切れた", cur, next, ["leaflet.js"], now),
+      run("次の版へ、更新が完了", cur, next, [], "v9.999")
+    ]);
+    // 今の版の控えに、次の版のファイルが混ざらない
+    check("控えの版が混ざらない", mixed.filter(([k]) => k === now), [[now, now]]);
   }
 };
 
@@ -150,6 +215,7 @@ const TESTS = {
     try { await TESTS[n](); } catch (e) { fails.push(n + " が途中で止まった\n    " + e.message); }
   }));
   await browser.close();
+  temps.forEach(d => fs.rmSync(d, { recursive: true, force: true })); // 上で自分が作った一時フォルダだけ
   fails.forEach(f => console.log("  ✗ " + f));
   console.log(fails.length ? `  ${fails.length} 件失敗 / ${pass} 件成功` : `  ✓ ${pass} 件すべて成功`);
   process.exit(fails.length ? 1 : 0);

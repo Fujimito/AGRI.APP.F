@@ -8,9 +8,6 @@
 
 | 同梱ファイル | ソフトウェア | バージョン | ライセンス |
 |---|---|---|---|
-| `react.production.min.js` | React | 18.2.0 | MIT |
-| `react-dom.production.min.js` | React DOM | 18.2.0 | MIT |
-| `react-dom.production.min.js` に同梱 | Modernizr (Custom Build) | 3.0.0pre | MIT |
 | `astryx.bundle.js` | react | 19.3.1 | MIT |
 | `astryx.bundle.js` | react-dom | 19.3.1 | MIT |
 | `astryx.bundle.js` | scheduler | 0.28.0 | MIT |
@@ -23,80 +20,6 @@
 | `astryx.bundle.js` | intl-messageformat | 11.2.15 | BSD 3-Clause |
 | `astryx.bundle.js` | lucide-react | 1.96.0 | ISC(一部 MIT) |
 | `leaflet.js` / `leaflet.css` / `images/` 配下 | Leaflet | 1.9.4 | BSD 2-Clause |
-
----
-
-## React / React DOM 18.2.0
-
-対象ファイル: `react.production.min.js`, `react-dom.production.min.js`
-
-配布元: https://react.dev/ (https://github.com/facebook/react)
-
-著作権表示は同梱ファイル先頭の `@license` ヘッダに入っており、
-`Copyright (c) Facebook, Inc. and its affiliates.` と記載されています
-(現在の権利者名義は Meta Platforms, Inc. and affiliates)。
-
-### MIT License
-
-```
-MIT License
-
-Copyright (c) Facebook, Inc. and its affiliates.
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
----
-
-## Modernizr 3.0.0pre (Custom Build)
-
-対象ファイル: `react-dom.production.min.js` の内部
-(React DOM のビルドに取り込まれており、単体のファイルとしては存在しません)。
-同ファイル中に `Modernizr 3.0.0pre (Custom Build) | MIT` というヘッダが残っています。
-
-配布元: https://modernizr.com/ (https://github.com/Modernizr/Modernizr)
-
-### MIT License
-
-```
-The MIT License (MIT)
-
-Copyright (c) The Modernizr Team
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
 
 ---
 

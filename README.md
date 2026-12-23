@@ -37,11 +37,14 @@ flowchart TD
 |---|---|
 | `index.html` / `app.js` | アプリ本体(`app.js` はコンパイル済み) |
 | `sw.js` / `manifest.json` | オフライン動作、ホーム画面への追加 |
-| `react*.min.js` / `leaflet.js` / `leaflet.css` / `images/` | 同梱ライブラリ |
+| `astryx.bundle.js` / `leaflet.js` / `leaflet.css` / `images/` | 同梱ライブラリ(React と Astryx は `astryx.bundle.js` に入っている) |
+| `astryx.css` | Astryx の見た目(v9.64 で作業タブに使う予定。まだ読み込んでいない) |
+| `tools/astryx/` | `astryx.bundle.js` と `astryx.css` を作る手順。部品や版を変えるときだけ使う |
 | `icon-*.png` / `apple-touch-icon.png` | アイコン |
 | `Code.gs` | Supabase の記録をスプレッドシートに写すスクリプト |
 | `supabase/` | データベースの定義とテスト |
 | `tools/selftest.cjs` | アプリの自己テスト |
+| `tools/uitest.cjs` | ブラウザでの通し試験(Playwright が必要) |
 | `tools/gastest.cjs` / `tools/gasharness.cjs` | `Code.gs` の自己テスト |
 | `tools/update_chemdb.py` | 農薬データ `chemdb.json` の生成 |
 | `tools/make_manual_pdf.py` | マニュアルPDFの生成 |
@@ -50,7 +53,7 @@ flowchart TD
 ## 更新のしかた
 
 1. 変更する
-2. アプリを変えたときは、`app.js` の `APP_VERSION` と `sw.js` の `CACHE_VERSION` を同じ番号に上げる
+2. アプリを変えたときは、`app.js` の `APP_VERSION` と `sw.js` の `CACHE_VERSION` を同じ番号に上げる(上げないと利用者の端末に届かない)
 3. テストを流し、すべて成功することを確かめる
 
 ```bash

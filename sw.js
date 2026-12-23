@@ -1,14 +1,13 @@
 // 薬液調合ノート — Service Worker(完全オフライン対応)
 // 更新を配布するときは CACHE_VERSION の数字を上げてください
-const CACHE_VERSION = "tankmix-v9.62";
+const CACHE_VERSION = "tankmix-v9.63";
 
 // これが1つでも欠けるとアプリが起動しないので、揃わなければ更新を見送る。
 const CORE_ASSETS = [
   "./",
   "./index.html",
   "./app.js",
-  "./react.production.min.js",
-  "./react-dom.production.min.js",
+  "./astryx.bundle.js",
   "./leaflet.js",
   "./leaflet.css",
   // chemdb.json はもう同梱していない(FAMICの利用規約により再配布しない)。
@@ -65,7 +64,10 @@ self.addEventListener("activate", (e) => {
   );
 });
 
-// キャッシュ優先(圏外でも動作)、裏でネット更新があれば次回反映
+// キャッシュ優先(圏外でも動作)。控えにあるファイルを裏で取り直さない。
+// v9.62 までは1つずつ上書きしていたため、途中で圏外になると新旧のファイルが混ざり、
+// 起動しなくなることがあった。新しい版は install で全部そろえてから切り替える。
+// よって CACHE_VERSION を上げない限り、利用者には届かない。
 self.addEventListener("fetch", (e) => {
   if (e.request.method !== "GET") return;
   // 他サイトへの通信はキャッシュせず素通しする。
@@ -75,17 +77,15 @@ self.addEventListener("fetch", (e) => {
   // 地図タイルはブラウザのHTTPキャッシュに任せれば十分。
   if (new URL(e.request.url).origin !== self.location.origin) return;
   e.respondWith(
-    caches.match(e.request).then((cached) => {
-      const fetched = fetch(e.request)
-        .then((res) => {
-          if (res && res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_VERSION).then((cache) => cache.put(e.request, copy));
-          }
-          return res;
-        })
-        .catch(() => cached);
-      return cached || fetched;
-    })
+    caches.open(CACHE_VERSION).then((cache) =>
+      cache.match(e.request).then((cached) => cached || fetch(e.request).then((res) => {
+        // 一覧に無いもの(leaflet.css が使う images/ など)は、使ったときに控える
+        if (res.ok) {
+          const copy = res.clone();
+          e.waitUntil(cache.put(e.request, copy).catch(() => {}));
+        }
+        return res;
+      }))
+    )
   );
 });

@@ -2039,6 +2039,21 @@ const sw = nl(fs.readFileSync(path.join(__dirname, "..", "sw.js"), "utf8"));
 const swVer = (sw.match(/CACHE_VERSION = "tankmix-(v[\d.]+)"/) || [])[1];
 eq("版数 app.js と sw.js が一致", swVer, t.APP_VERSION);
 
+// ── 圏外用の控え ─────────────────────────────────────
+// index.html が読むのに控えの一覧に無いファイルがあると、圏外で起動しない
+{
+  const root = f => path.join(__dirname, "..", f);
+  const html = fs.readFileSync(root("index.html"), "utf8");
+  const core = [...sw.match(/const CORE_ASSETS = \[([\s\S]*?)\];/)[1].matchAll(/^\s*"(\.\/[^"]*)"/gm)].map(m => m[1]);
+  // 行頭のタグだけを見る(読めなかったときの予備は document.write の中にある)
+  const used = [...html.matchAll(/^<script src="([^"]+)"|^<link rel="stylesheet" href="([^"]+)"/gm)].map(m => m[1] || m[2]);
+  eq("index.html が読むファイルを拾えている", used.length >= 4, true);
+  eq("index.html が読むファイルは全部控える", used.filter(f => !core.includes(f)), []);
+  eq("控えの一覧のファイルが実在する", core.filter(f => !fs.existsSync(root(f))), []);
+  eq("以前の React を控えの一覧に入れない", core.some(f => f.includes("react")), false);
+  eq("以前の React はリポジトリに無い", ["react.production.min.js", "react-dom.production.min.js"].filter(f => fs.existsSync(root(f))), []);
+}
+
 // ── 端末ごとの圃場除外(v9.18) ────────────────────────
 // 除外は「削除」ではなく表示フィルタ。tankmix:fields の中身は変えない。
 // 保存データを変えないので、pull も cloudLoad も無改造で正しく動く。
