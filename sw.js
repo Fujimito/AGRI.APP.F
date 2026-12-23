@@ -1,6 +1,6 @@
 // 薬液調合ノート — Service Worker(完全オフライン対応)
 // 更新を配布するときは CACHE_VERSION の数字を上げてください
-const CACHE_VERSION = "tankmix-v9.63";
+const CACHE_VERSION = "tankmix-v9.64";
 const VERSION = CACHE_VERSION.replace("tankmix-", "");
 
 // これが1つでも欠けるとアプリが起動しないので、揃わなければ更新を見送る。
@@ -9,6 +9,8 @@ const CORE_ASSETS = [
   "./index.html",
   "./app.js",
   "./astryx.bundle.js",
+  "./astryx.css",
+  "./worktab.css",
   "./leaflet.js",
   "./leaflet.css",
   // chemdb.json はもう同梱していない(FAMICの利用規約により再配布しない)。

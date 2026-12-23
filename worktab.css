@@ -1,0 +1,105 @@
+/* 作業タブの新しい画面(v9.64)の配置。部品そのものの見た目は astryx.css。
+   すべて .ax / .ax-sheet の中だけに効かせ、ほかのタブには影響させない。
+   決まり: 押せる部分は48px以上(主なボタン56px)、入力欄の文字16px以上、補足13px以上 */
+.ax { display: flex; flex-direction: column; gap: 12px; padding-bottom: 16px; overflow-anchor: none; font-size: 16px; line-height: 1.5; color: #1C2B21; }
+.ax h2 { font-size: 17px; font-weight: 700; margin: 0; line-height: 1.4; }
+.ax p, .ax-sheet p { margin: 0; }
+.ax-sub { color: #4A5A50; font-size: 14px; line-height: 1.5; }
+.ax-stack { display: flex; flex-direction: column; gap: 14px; }
+/* 部品の枠が焦点を示すので、アプリ全体の枠(index.html)と二重にしない */
+.ax input:not([type="date"]):focus-visible, .ax-sheet input:focus-visible { outline: none; }
+
+/* index.html の「* { margin: 0 }」が、確認画面を中央に置く余白まで消すので戻す */
+.ax dialog[role="alertdialog"] { margin: auto; }
+
+/* 案内が無いときに、空の枠のぶんのすき間を空けない */
+.ax > [role="status"]:empty { margin-top: -12px; }
+
+.ax-row { display: flex; gap: 8px; align-items: center; }
+.ax-row.end { align-items: flex-end; }
+.ax-row.between { justify-content: space-between; }
+.ax-row > :first-child { min-width: 0; }
+.ax-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.ax-three { display: grid; grid-template-columns: 1.5fr 1fr 1fr; gap: 8px; }
+/* 幅が狭いと「アグリノート」の文字が切れるので、1つ目を上の段に置く */
+@media (max-width: 379px) { .ax-three { grid-template-columns: repeat(2, minmax(0, 1fr)); } .ax-three > :first-child { grid-column: 1 / -1; } }
+
+/* ブラウザ標準の選択欄と日付欄を、部品の入力欄にそろえる */
+.ax-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.ax-field > span { font-size: var(--text-label-size); line-height: var(--text-label-leading); font-weight: 500; color: #4A5A50; }
+.ax-field select, .ax-field input { box-sizing: border-box; width: 100%; min-width: 0; height: 48px; padding: 0 12px; border: 1px solid #7D8C80; border-radius: 8px; background: #fff; color: #1C2B21; font: inherit; font-size: 16px; }
+
+/* 作業日 */
+.ax-date { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 6px; align-items: end; }
+.ax-date input { padding: 0 8px; font-weight: 700; text-align: center; }
+@media (max-width: 379px) {
+  .ax-date { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .ax-date > :last-child { grid-column: 1 / -1; }
+}
+
+/* あとどれだけ残っているか */
+.ax-prog { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.ax-rest { font-size: 18px; font-weight: 700; }
+.ax-rest b { font-size: 40px; line-height: 1; font-weight: 800; }
+.ax-rest b.fin { font-size: 24px; color: #24693F; }
+.ax-nums { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.ax-nums dt { font-size: 13px; color: #4A5A50; }
+.ax-nums dd { margin: 0; font-size: 22px; font-weight: 700; line-height: 1.3; }
+.ax-nums small { font-size: 14px; margin-left: 3px; font-weight: 600; }
+@media (max-width: 379px) { .ax-nums dd { font-size: 19px; } }
+.ax-chemline { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 8px 0 0; border: 0; border-top: 1px solid #D3DCCB; background: none; color: inherit; font: inherit; font-size: 15px; text-align: left; cursor: pointer; }
+.ax-chemline > :nth-child(1) { flex: none; }
+.ax-chemline > :nth-child(2) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ax-go { flex: none; display: grid; }
+.ax-acts { display: grid; gap: 8px; }
+
+/* 準備の手順 */
+.ax-head, .ax-step-head { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 64px; padding: 12px 16px; border: 0; background: none; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.ax-head { justify-content: space-between; }
+.ax-head b { display: block; font-size: 17px; }
+.ax-head .ax-sub { display: block; }
+.ax-step { border-top: 1px solid #D3DCCB; }
+.ax-step-txt { flex: 1; min-width: 0; }
+.ax-step-txt b { display: block; }
+.ax-step-txt span { display: block; font-size: 14px; color: #4A5A50; overflow-wrap: anywhere; }
+.ax-no { flex: none; width: 32px; height: 32px; border-radius: 50%; display: grid; place-items: center; font-weight: 700; background: #E3E9DE; color: #1C2B21; }
+.ax-no.ok, .ax-no.ok * { background: #24693F; color: #fff; }
+.ax-no.next { background: #8A5A00; color: #fff; }
+.ax-chev { flex: none; display: grid; transition: transform .15s; }
+[aria-expanded="true"] > .ax-chev { transform: rotate(180deg); }
+@media (prefers-reduced-motion: reduce) { .ax-chev { transition: none; } }
+.ax-step-body { display: flex; flex-direction: column; gap: 12px; padding: 4px 16px 20px; }
+
+/* 圃場。170枚入っても画面を占めないよう、中で送れるようにする */
+.ax-chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; max-height: 216px; overflow-y: auto; }
+.ax-chips li { display: flex; align-items: center; max-width: 100%; min-height: 48px; padding-left: 12px; border-radius: 8px; background: #E3E9DE; font-weight: 600; }
+.ax-chips li.done { padding-right: 12px; background: #DCEFE1; color: #1B5231; }
+.ax-chips span { min-width: 0; overflow-wrap: anywhere; }
+.ax-chips button { flex: none; display: grid; place-items: center; width: 48px; height: 48px; border: 0; background: none; color: inherit; cursor: pointer; }
+.ax-list { list-style: none; margin: 0; padding: 0; max-height: 336px; overflow-y: auto; border-block: 1px solid #D3DCCB; }
+.ax-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; border-top: 1px solid #E6ECE2; }
+.ax-list li:first-child { border-top: 0; }
+.ax-list li > span { min-width: 0; overflow-wrap: anywhere; }
+.ax-list .ax-sub { display: block; }
+/* 圃場の数だけ並ぶので、部品のボタンより軽い標準のボタンを使う */
+.ax-add { flex: none; min-width: 72px; min-height: 48px; padding: 0 14px; border: 1px solid #24693F; border-radius: 8px; background: #fff; color: #24693F; font: inherit; font-weight: 700; cursor: pointer; }
+
+.ax-add.again { border-color: #7D8C80; color: #4A5A50; }
+.ax-added { flex: none; min-height: 48px; display: flex; align-items: center; font-size: 14px; font-weight: 700; color: #24693F; }
+
+.ax-chem { display: flex; flex-direction: column; gap: 10px; border: 1px solid #D3DCCB; border-radius: 8px; padding: 12px; }
+.ax-calc { background: #EDF5EE; border-radius: 8px; padding: 12px; }
+.ax-calc b { font-size: 20px; }
+.ax-calc span { display: block; font-size: 14px; color: #4A5A50; }
+.ax-table { width: 100%; border-collapse: collapse; font-size: 15px; }
+.ax-table th { font-size: 13px; color: #4A5A50; font-weight: 600; }
+.ax-table th, .ax-table td { padding: 8px 2px; text-align: right; border-bottom: 1px solid #E6ECE2; }
+.ax-table :is(th, td):first-child { text-align: left; overflow-wrap: anywhere; }
+
+/* 画面の下から出す入力 */
+.ax-sheet { display: flex; flex-direction: column; gap: 14px; color: #1C2B21; font-size: 16px; }
+.ax-sheet h2 { font-size: 19px; font-weight: 700; margin: 0; }
+.ax-total { font-size: 17px; font-weight: 700; }
+.ax-total b { font-size: 30px; }
+.ax-pick { display: block; width: 100%; min-height: 56px; text-align: left; border: 0; border-top: 1px solid #D3DCCB; background: none; padding: 10px 4px; font: inherit; color: inherit; cursor: pointer; }
+.ax-pick b, .ax-pick span { display: block; }
