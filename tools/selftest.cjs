@@ -2006,6 +2006,34 @@ eq("薬剤検索 空文字は呼び出し側で弾く前提", t.searchChemDb(db,
     src.includes("targetBounds.length && boxH > 80"), true);
 }
 
+// ── 同梱する Astryx と React 19 ──────────────────────────
+// tools/astryx/ で作る。圏外でも動くよう、部品も見た目もリポジトリに入れて配る
+{
+  const file = f => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
+  const gz = f => require("zlib").gzipSync(file(f)).length;
+  const js = file("astryx.bundle.js"), css = file("astryx.css");
+  eq("同梱2ファイルは gzip 後 400KB 以下", gz("astryx.bundle.js") + gz("astryx.css") <= 400000, true);
+  // 明るい配色だけを使う。light-dark() が残ると古い端末で色が出ない
+  eq("明暗を切り替える色が残っていない", css.includes("light-dark("), false);
+  eq("主な緑", /#24693f/i.test(css), true);
+  // テーマのリセットは @scope で部品の中だけに限られている。範囲の無いものが混ざると見出しなどが全タブで変わる
+  eq("ほかのタブに効くリセットを含まない", /@layer reset\s*\{(?!\s*@scope \(\[data-astryx-theme)/.test(css), false);
+  eq("外のファイルを読みに行かない", /@import|url\((?!["']?data:)/.test(css), false);
+  eq("同梱物の版がライセンス一覧と揃っている",
+    Object.entries(JSON.parse(file("tools/astryx/package.json")).dependencies).filter(([n, v]) =>
+      !new RegExp("\\| " + n.replace(/[/.]/g, "\\$&") + " \\| " + v.replace(/\./g, "\\.") + " \\|").test(file("THIRD-PARTY-LICENSES.md"))), []);
+  // 実際に読み込んで、app.js が使う名前がそろっているかを見る
+  const g = { console, requestAnimationFrame: () => 0, cancelAnimationFrame: () => {}, setTimeout, clearTimeout, queueMicrotask, TextEncoder, performance, MessageChannel, Intl, URL };
+  g.window = g.globalThis = g.self = g;
+  vm.createContext(g);
+  vm.runInContext(js, g, { filename: "astryx.bundle.js" });
+  eq("React の版", g.React && g.React.version, "19.3.1");
+  eq("描画の入口", ["createRoot", "flushSync"].map(k => typeof g.ReactDOM[k]), ["function", "function"]);
+  eq("部品の名前", Object.keys(g.Astryx).sort(), ["AlertDialog", "Badge", "Banner", "BottomSheet", "Button", "Card", "Icon", "IconButton",
+    "InternationalizationProvider", "ProgressBar", "SegmentedControl", "SegmentedControlItem", "TextInput", "Theme", "Token", "agriTheme", "ja"].sort());
+  eq("日本語の文言が入っている", JSON.stringify(g.Astryx.ja).includes("閉じる"), true);
+}
+
 // ── 版数の整合(sw.js と揃っているか) ───────────────────
 const sw = nl(fs.readFileSync(path.join(__dirname, "..", "sw.js"), "utf8"));
 const swVer = (sw.match(/CACHE_VERSION = "tankmix-(v[\d.]+)"/) || [])[1];
