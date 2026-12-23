@@ -188,7 +188,7 @@ GPL-3.0 にする選択は取らない)。方針を変える場合は、ライ�
 | 項目 | 内容 |
 |---|---|
 | 権利者 | Google / Adobe(名称 "Source" は Adobe の商標) |
-| 出所 | Windows 11 同梱の `C:\Windows\Fonts\NotoSansJP-VF.ttf`(Version 2.04) |
+| 出所 | Windows 11 同梱の `C:\Windows\Fonts\NotoSansJP-VF.ttf`。現在のPDFは npm の `@expo-google-fonts/noto-sans-jp`(400 / 700 の TTF)で作成 |
 | ライセンス | SIL Open Font License 1.1(フォントの name テーブル ID 13/14 で確認。ID 14 = `http://scripts.sil.org/OFL`) |
 | 判定 | **可**(PDFへの埋め込みと、そのPDFの配布) |
 
@@ -202,6 +202,5 @@ document created using the Font Software." とあり、フォントで作成し�
 ファイルは `.gitignore` で除外しています(フォントそのものの再配布は行わない
 方針のため)。
 
-未確認: Windows 以外(macOS / Linux)でのフォントの所在は調べていません。
-別環境で作り直すときは `tools/make_manual_pdf.py` の `FONT_SRC` を、
-OFL などで再配布・埋め込みが認められたフォントに向けてください。
+Windows 以外で作り直すときは、環境変数 `MANUAL_FONT_REGULAR` / `MANUAL_FONT_BOLD` に
+OFL などで埋め込みが認められたフォントを指定してください。

@@ -1,196 +1,87 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="420mm" height="297mm" viewBox="0 0 1587 1123" font-family="Noto Sans JP, Yu Gothic, Hiragino Sans, Meiryo, sans-serif">
-<defs>
-  <marker id="ar" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
-    <path d="M0 0 L12 6 L0 12 z" fill="#3E5147"/>
-  </marker>
-  <marker id="arB" viewBox="0 0 12 12" refX="10" refY="6" markerWidth="9" markerHeight="9" orient="auto-start-reverse">
-    <path d="M0 0 L12 6 L0 12 z" fill="#2A5F80"/>
-  </marker>
-</defs>
-
-<rect width="1587" height="1123" fill="#FBFCFA"/>
-
-<!-- 見出し -->
-<rect x="45" y="34" width="1497" height="72" rx="10" fill="#2F6B45"/>
-<text x="70" y="72" font-size="30" font-weight="800" fill="#FFFFFF">薬液調合ノート（農薬散布防除記録）</text>
-<text x="70" y="97" font-size="17" fill="#CFE4D8">オフライン対応PWA ─ アプリの仕組み</text>
-<text x="1517" y="68" font-size="22" font-weight="800" fill="#FFFFFF" text-anchor="end">v8.84</text>
-<text x="1517" y="94" font-size="14" fill="#CFE4D8" text-anchor="end">2026-08 時点</text>
-
-<!-- ROW1 -->
-<text x="45" y="142" font-size="21" font-weight="800" fill="#2F6B45">① 画面は4つのタブ　─　すべて端末の中だけで動きます（圏外でも使えます）</text>
-
-<g>
-  <rect x="45" y="158" width="342" height="164" rx="10" fill="#FFFFFF" stroke="#D8E0D2" stroke-width="2"/>
-  <path d="M55 158 h322 a10 10 0 0 1 10 10 v24 h-342 v-24 a10 10 0 0 1 10 -10 z" fill="#EDF5EE"/>
-  <text x="62" y="184" font-size="18" font-weight="800" fill="#2F6B45">🧮 薬剤登録・希釈計算</text>
-  <text x="62" y="218" font-size="15" fill="#3E5147">調合電卓：タンク1杯分の水量と薬量</text>
-  <text x="62" y="242" font-size="15" fill="#3E5147">薬剤マスタ：名前・剤型・希釈倍率</text>
-  <text x="62" y="266" font-size="15" fill="#3E5147">プリセット：よく使う組合せを保存</text>
-  <text x="62" y="296" font-size="14" fill="#7A8A7C">農薬データを取り込むと、登録番号・</text>
-  <text x="62" y="314" font-size="14" fill="#7A8A7C">名称・成分で検索できます</text>
-</g>
-<g>
-  <rect x="430" y="158" width="342" height="164" rx="10" fill="#FFFFFF" stroke="#D8E0D2" stroke-width="2"/>
-  <path d="M440 158 h322 a10 10 0 0 1 10 10 v24 h-342 v-24 a10 10 0 0 1 10 -10 z" fill="#EAF3FA"/>
-  <text x="447" y="184" font-size="18" font-weight="800" fill="#2A5F80">🚁 作業予定・進捗確認</text>
-  <text x="447" y="218" font-size="15" fill="#3E5147">作業一覧：その日の圃場・薬剤・実績</text>
-  <text x="447" y="242" font-size="15" fill="#3E5147">進捗地図：進み具合を色で表示</text>
-  <circle cx="456" cy="266" r="7" fill="#2F6B45"/><text x="470" y="272" font-size="14" fill="#3E5147">実施済</text>
-  <circle cx="556" cy="266" r="7" fill="#C0392B"/><text x="570" y="272" font-size="14" fill="#3E5147">未実施</text>
-  <circle cx="656" cy="266" r="7" fill="#9AA5A0"/><text x="670" y="272" font-size="14" fill="#3E5147">対象外</text>
-  <text x="447" y="298" font-size="14" fill="#7A8A7C">開いている間は一定間隔で自動的に</text>
-  <text x="447" y="316" font-size="14" fill="#7A8A7C">取り直します（既定30〜45秒）</text>
-</g>
-<g>
-  <rect x="815" y="158" width="342" height="164" rx="10" fill="#FFFFFF" stroke="#D8E0D2" stroke-width="2"/>
-  <path d="M825 158 h322 a10 10 0 0 1 10 10 v24 h-342 v-24 a10 10 0 0 1 10 -10 z" fill="#F5F0E4"/>
-  <text x="832" y="184" font-size="18" font-weight="800" fill="#7A6414">🗺 圃場登録・圃場一覧</text>
-  <text x="832" y="218" font-size="15" fill="#3E5147">地図：圃場を指で囲んで位置を登録</text>
-  <text x="832" y="242" font-size="15" fill="#3E5147">囲んだ形から面積が自動で出ます</text>
-  <text x="832" y="266" font-size="15" fill="#3E5147">圃場一覧：名前・作物・地区の編集</text>
-  <text x="832" y="296" font-size="14" fill="#7A8A7C">線が交差した形は面積が小さく出るため</text>
-  <text x="832" y="314" font-size="14" fill="#7A8A7C">警告が出ます（🔀並び順で直せます）</text>
-</g>
-<g>
-  <rect x="1200" y="158" width="342" height="164" rx="10" fill="#FFFFFF" stroke="#D8E0D2" stroke-width="2"/>
-  <path d="M1210 158 h322 a10 10 0 0 1 10 10 v24 h-342 v-24 a10 10 0 0 1 10 -10 z" fill="#F1EEF7"/>
-  <text x="1217" y="184" font-size="18" font-weight="800" fill="#5B4B8A">⚙ 設定</text>
-  <text x="1217" y="218" font-size="15" fill="#3E5147">送信・共有：URL・チームコード・合言葉</text>
-  <text x="1217" y="242" font-size="15" fill="#3E5147">単位・作物マスタ・散布タンク容量</text>
-  <text x="1217" y="266" font-size="15" fill="#3E5147">農薬データの取り込み／地図の設定</text>
-  <text x="1217" y="296" font-size="14" fill="#7A8A7C">使い方ガイドとバージョン履歴も</text>
-  <text x="1217" y="314" font-size="14" fill="#7A8A7C">ここで見られます</text>
-</g>
-
-<!-- ROW2 -->
-<text x="45" y="368" font-size="21" font-weight="800" fill="#2F6B45">② チームで共有するしくみ　─　常時つないだ接続はありません。送るときだけ通信します</text>
-
-<rect x="45" y="386" width="300" height="330" rx="12" fill="#FFFFFF" stroke="#2F6B45" stroke-width="2.5"/>
-<path d="M57 386 h276 a12 12 0 0 1 12 12 v24 h-300 v-24 a12 12 0 0 1 12 -12 z" fill="#2F6B45"/>
-<text x="195" y="413" font-size="18" font-weight="800" fill="#FFFFFF" text-anchor="middle">📱 あなたの端末</text>
-<text x="65" y="452" font-size="15" font-weight="700" fill="#2F6B45">端末の中に保存されるもの</text>
-<rect x="65" y="464" width="260" height="74" rx="8" fill="#F1F5F2" stroke="#D8E0D2"/>
-<text x="78" y="488" font-size="14" font-weight="700" fill="#3E5147">localStorage</text>
-<text x="78" y="509" font-size="13" fill="#5B6B60">圃場・作業記録・薬剤・設定</text>
-<text x="78" y="529" font-size="13" fill="#5B6B60">（アプリを消すまで残ります）</text>
-<rect x="65" y="548" width="260" height="54" rx="8" fill="#F1F5F2" stroke="#D8E0D2"/>
-<text x="78" y="572" font-size="14" font-weight="700" fill="#3E5147">IndexedDB</text>
-<text x="78" y="593" font-size="13" fill="#5B6B60">農薬データ（約940KB）</text>
-<rect x="65" y="612" width="260" height="42" rx="8" fill="#E6F2EA" stroke="#BFDDCB"/>
-<text x="78" y="639" font-size="14" font-weight="700" fill="#1F6B43">📶 圏外でも記録できます</text>
-<text x="65" y="678" font-size="13" fill="#5B6B60">電波が戻ると、圃場・薬剤・予定・</text>
-<text x="65" y="698" font-size="13" fill="#5B6B60">進捗は自動で送られます。</text>
-<text x="65" y="718" font-size="13" font-weight="700" fill="#9A3B26">台帳への送信だけは手動です</text>
-
-<rect x="1242" y="386" width="300" height="330" rx="12" fill="#FFFFFF" stroke="#2A5F80" stroke-width="2.5"/>
-<path d="M1254 386 h276 a12 12 0 0 1 12 12 v24 h-300 v-24 a12 12 0 0 1 12 -12 z" fill="#2A5F80"/>
-<text x="1392" y="413" font-size="18" font-weight="800" fill="#FFFFFF" text-anchor="middle">📱📱 仲間の端末</text>
-<text x="1262" y="452" font-size="15" font-weight="700" fill="#2A5F80">同じ「チームコード」の端末どうし</text>
-<text x="1262" y="478" font-size="14" fill="#3E5147">だけがつながります。大文字と小文字</text>
-<text x="1262" y="500" font-size="14" fill="#3E5147">は別のものとして扱われます。</text>
-<rect x="1262" y="516" width="260" height="90" rx="8" fill="#EAF1F6" stroke="#C6DAE7"/>
-<text x="1276" y="540" font-size="14" font-weight="700" fill="#2A5F80">受け取れるもの</text>
-<text x="1276" y="563" font-size="13" fill="#3E5147">圃場（形・面積・作物・地区）</text>
-<text x="1276" y="583" font-size="13" fill="#3E5147">薬剤マスタ</text>
-<text x="1276" y="599" font-size="13" fill="#3E5147">その日の作業予定と進み具合</text>
-<rect x="1262" y="616" width="260" height="66" rx="8" fill="#F6E4E0" stroke="#E7C3BA"/>
-<text x="1276" y="640" font-size="14" font-weight="700" fill="#9A3B26">受け取らないもの</text>
-<text x="1276" y="662" font-size="13" fill="#3E5147">実績の薬剤明細。進捗地図に要る</text>
-<text x="1276" y="678" font-size="13" fill="#3E5147">要約だけを置いているためです</text>
-
-<rect x="560" y="386" width="467" height="150" rx="12" fill="#FFFFFF" stroke="#5B4B8A" stroke-width="2.5"/>
-<path d="M572 386 h443 a12 12 0 0 1 12 12 v24 h-467 v-24 a12 12 0 0 1 12 -12 z" fill="#5B4B8A"/>
-<text x="793" y="413" font-size="18" font-weight="800" fill="#FFFFFF" text-anchor="middle">☁ Google Apps Script（ウェブアプリ）</text>
-<text x="580" y="452" font-size="14" fill="#3E5147">あなたが自分のGoogleアカウントに置く中継役です。</text>
-<text x="580" y="474" font-size="14" fill="#3E5147">アプリの作者を含む第三者のサーバーは一切通りません。</text>
-<rect x="580" y="488" width="200" height="36" rx="8" fill="#F1EEF7" stroke="#D6CEE9"/>
-<text x="592" y="512" font-size="13" fill="#5B4B8A">🔑 チームコードで仕分け</text>
-<rect x="796" y="488" width="211" height="36" rx="8" fill="#F1EEF7" stroke="#D6CEE9"/>
-<text x="808" y="512" font-size="13" fill="#5B4B8A">🔐 共有パスワードで照合</text>
-
-<rect x="490" y="576" width="607" height="152" rx="12" fill="#FFFFFF" stroke="#2F6B45" stroke-width="2.5"/>
-<text x="510" y="606" font-size="18" font-weight="800" fill="#2F6B45">📊 Googleスプレッドシート（あなたの保管場所）</text>
-<g font-size="13" fill="#2F6B45">
-  <rect x="510" y="620" width="112" height="34" rx="7" fill="#EDF5EE" stroke="#BFDDCB"/><text x="566" y="642" text-anchor="middle">防除記録</text>
-  <rect x="632" y="620" width="112" height="34" rx="7" fill="#EDF5EE" stroke="#BFDDCB"/><text x="688" y="642" text-anchor="middle">圃場マスタ</text>
-  <rect x="754" y="620" width="112" height="34" rx="7" fill="#EDF5EE" stroke="#BFDDCB"/><text x="810" y="642" text-anchor="middle">作業</text>
-  <rect x="876" y="620" width="112" height="34" rx="7" fill="#EDF5EE" stroke="#BFDDCB"/><text x="932" y="642" text-anchor="middle">薬剤マスタ</text>
-  <rect x="998" y="620" width="89" height="34" rx="7" fill="#EDF5EE" stroke="#BFDDCB"/><text x="1042" y="642" text-anchor="middle">_共有データ</text>
-</g>
-<text x="510" y="676" font-size="13" fill="#5B6B60">「防除記録」が台帳です。「圃場マスタ／作業／薬剤マスタ」は端末間の</text>
-<text x="510" y="696" font-size="13" fill="#5B6B60">受け渡しに使われ、シートは初回の送信で自動的に作られます。</text>
-<text x="510" y="716" font-size="13" fill="#5B6B60">記録はここに貯まるので、あとから並べ替え・集計・印刷ができます。</text>
-
-<line x1="345" y1="442" x2="552" y2="442" stroke="#3E5147" stroke-width="3" marker-end="url(#ar)"/>
-<text x="448" y="432" font-size="14" font-weight="700" fill="#3E5147" text-anchor="middle">送る</text>
-<text x="448" y="466" font-size="12" fill="#5B6B60" text-anchor="middle">圃場・薬剤・作業予定は</text>
-<text x="448" y="482" font-size="12" fill="#5B6B60" text-anchor="middle">変えた1.5秒後に自動送信</text>
-<line x1="552" y1="512" x2="345" y2="512" stroke="#2A5F80" stroke-width="3" marker-end="url(#arB)"/>
-<text x="448" y="504" font-size="14" font-weight="700" fill="#2A5F80" text-anchor="middle">受け取る</text>
-<text x="448" y="534" font-size="12" fill="#5B6B60" text-anchor="middle">起動時・タブを開いたとき・</text>
-<text x="448" y="550" font-size="12" fill="#5B6B60" text-anchor="middle">開いている間は一定間隔で</text>
-
-<line x1="1035" y1="442" x2="1234" y2="442" stroke="#3E5147" stroke-width="3" marker-end="url(#ar)"/>
-<line x1="1234" y1="512" x2="1035" y2="512" stroke="#2A5F80" stroke-width="3" marker-end="url(#arB)"/>
-<text x="1134" y="432" font-size="14" font-weight="700" fill="#3E5147" text-anchor="middle">受け取る</text>
-<text x="1134" y="504" font-size="14" font-weight="700" fill="#2A5F80" text-anchor="middle">送る</text>
-<text x="1134" y="540" font-size="12" fill="#5B6B60" text-anchor="middle">向きは端末Aと同じです</text>
-
-<line x1="778" y1="538" x2="778" y2="570" stroke="#3E5147" stroke-width="3" marker-end="url(#ar)"/>
-<line x1="810" y1="570" x2="810" y2="538" stroke="#2A5F80" stroke-width="3" marker-end="url(#arB)"/>
-
-<!-- ROW3 -->
-<text x="45" y="766" font-size="21" font-weight="800" fill="#2F6B45">③ 外から取ってくるもの・送らないもの・止め方</text>
-
-<rect x="45" y="782" width="480" height="300" rx="12" fill="#FFFFFF" stroke="#D8E0D2" stroke-width="2"/>
-<path d="M57 782 h456 a12 12 0 0 1 12 12 v24 h-480 v-24 a12 12 0 0 1 12 -12 z" fill="#F5F0E4"/>
-<text x="63" y="809" font-size="17" font-weight="800" fill="#7A6414">🌐 外から取ってくるもの（電波が要る部分）</text>
-<line x1="66" y1="848" x2="66" y2="1046" stroke="#E2D8A9" stroke-width="3"/>
-<circle cx="66" cy="852" r="6" fill="#7A6414"/>
-<text x="84" y="857" font-size="15" font-weight="700" fill="#3E5147">地図（無料）国土地理院タイル</text>
-<text x="84" y="878" font-size="13" fill="#5B6B60">標準地図・写真。APIキーは要りません</text>
-<circle cx="66" cy="908" r="6" fill="#7A6414"/>
-<text x="84" y="913" font-size="15" font-weight="700" fill="#3E5147">地図（任意）Googleマップ</text>
-<text x="84" y="934" font-size="13" fill="#5B6B60">⚙設定でAPIキーを入れたときだけ使います。さらに</text>
-<text x="84" y="952" font-size="13" fill="#5B6B60">マップID（ベクター）を入れると指で回せます</text>
-<circle cx="66" cy="982" r="6" fill="#7A6414"/>
-<text x="84" y="987" font-size="15" font-weight="700" fill="#3E5147">住所検索　国土地理院 住所検索API</text>
-<text x="84" y="1008" font-size="13" fill="#5B6B60">地図で場所を探すときだけ呼びます</text>
-<circle cx="66" cy="1038" r="6" fill="#7A6414"/>
-<text x="84" y="1043" font-size="15" font-weight="700" fill="#3E5147">農薬データ　自分のGoogleドライブから</text>
-<text x="84" y="1064" font-size="13" fill="#5B6B60">自分のApps Script経由で端末へ（1回取り込めば圏外で検索可）</text>
-
-<rect x="555" y="782" width="480" height="300" rx="12" fill="#FFFFFF" stroke="#D8E0D2" stroke-width="2"/>
-<path d="M567 782 h456 a12 12 0 0 1 12 12 v24 h-480 v-24 a12 12 0 0 1 12 -12 z" fill="#E6F2EA"/>
-<text x="573" y="809" font-size="17" font-weight="800" fill="#1F6B43">🔀 共有のオン・オフ（画面右上のボタン）</text>
-<rect x="575" y="838" width="180" height="42" rx="21" fill="#F1F5F2" stroke="#D8E0D2" stroke-width="2"/>
-<text x="665" y="866" font-size="17" font-weight="800" fill="#3E5147" text-anchor="middle">☁ 共有オン</text>
-<text x="778" y="868" font-size="22" fill="#5B6B60" text-anchor="middle">⇄</text>
-<rect x="805" y="838" width="180" height="42" rx="21" fill="#F6E4E0" stroke="#E7C3BA" stroke-width="2"/>
-<text x="895" y="866" font-size="17" font-weight="800" fill="#9A3B26" text-anchor="middle">🚫 共有オフ</text>
-<text x="575" y="912" font-size="14" font-weight="800" fill="#3E5147">オフの間は、この端末は送りも受け取りもしません。</text>
-<text x="575" y="936" font-size="14" fill="#3E5147">記録は今までどおり端末に残ります。</text>
-<text x="575" y="962" font-size="14" fill="#3E5147">オンに戻すと、圃場・薬剤・予定・進捗を送り直し、</text>
-<text x="575" y="984" font-size="14" fill="#3E5147">最新を取り直します。</text>
-<rect x="575" y="1000" width="440" height="62" rx="8" fill="#F1F5F2" stroke="#D8E0D2"/>
-<text x="590" y="1024" font-size="13" font-weight="700" fill="#3E5147">アプリを閉じても「切断」されません</text>
-<text x="590" y="1046" font-size="13" fill="#5B6B60">常時つないだ接続が無く、送るときだけ通信するためです</text>
-
-<rect x="1065" y="782" width="477" height="300" rx="12" fill="#FFFFFF" stroke="#D8E0D2" stroke-width="2"/>
-<path d="M1077 782 h453 a12 12 0 0 1 12 12 v24 h-477 v-24 a12 12 0 0 1 12 -12 z" fill="#F6E4E0"/>
-<text x="1083" y="809" font-size="17" font-weight="800" fill="#9A3B26">🔒 送るもの・送らないもの</text>
-<text x="1085" y="842" font-size="14" font-weight="800" fill="#2F6B45">送られるもの</text>
-<text x="1085" y="864" font-size="13" fill="#3E5147">圃場名／作物／面積／圃場の位置（囲んだ緯度経度）</text>
-<text x="1085" y="884" font-size="13" fill="#3E5147">地区／薬剤／作業記録／記録者名／端末ID</text>
-<text x="1085" y="906" font-size="12" fill="#7A8A7C">端末IDは初回起動時に作られる意味のない文字列で、</text>
-<text x="1085" y="922" font-size="12" fill="#7A8A7C">機種や電話番号とは無関係です。</text>
-<text x="1085" y="952" font-size="14" font-weight="800" fill="#9A3B26">送られないもの</text>
-<text x="1085" y="976" font-size="13" fill="#3E5147">作業者の現在地（GPSの居場所）は送りません。</text>
-<rect x="1085" y="992" width="437" height="70" rx="8" fill="#F6E4E0" stroke="#E7C3BA"/>
-<text x="1100" y="1016" font-size="13" font-weight="700" fill="#9A3B26">⚠ 送信先は「全員がアクセスできる」で公開する設定です</text>
-<text x="1100" y="1038" font-size="12" fill="#3E5147">共有パスワード（GASのSHARED_SECRET）を設定してください。未設定だと</text>
-<text x="1100" y="1055" font-size="12" fill="#3E5147">URLを知っている人なら誰でも書き込めます。</text>
-
-<text x="1542" y="1108" font-size="12" fill="#9AA5A0" text-anchor="end">農薬の登録内容は変わります。使用前に必ず容器のラベルを確認してください。</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="420mm" height="297mm" viewBox="0 0 1587 1123" font-family="'Noto Sans JP','Hiragino Sans','Yu Gothic',Meiryo,sans-serif">
+<rect width="1587" height="1123" fill="#ffffff"/>
+<defs><marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#2F6B45"/></marker></defs>
+<rect width="1587" height="92" fill="#2F6B45"/>
+<text x="40" y="45" font-size="28" fill="#ffffff" text-anchor="start" font-weight="700">薬液調合ノート（農薬散布防除記録）</text>
+<text x="40" y="75" font-size="17" fill="#ffffff" text-anchor="start">オフライン対応PWA ─ アプリの仕組み</text>
+<text x="1547" y="45" font-size="24" fill="#ffffff" text-anchor="end" font-weight="700">v9.62</text>
+<text x="1547" y="75" font-size="15" fill="#ffffff" text-anchor="end">2026-12 時点</text>
+<text x="40" y="135" font-size="20" fill="#2F6B45" text-anchor="start" font-weight="700">① 画面は5つのタブ ─ 入力と計算は端末の中で動きます（圏外でも使えます）</text>
+<rect x="40" y="155" width="291" height="150" rx="10" fill="#F4F8F3" stroke="#2F6B45" stroke-width="2"/>
+<text x="58" y="187" font-size="19" fill="#1C2B21" text-anchor="start" font-weight="700">薬剤登録・希釈計算</text>
+<text x="58" y="217" font-size="16" fill="#1C2B21" text-anchor="start">タンク1杯分の水量と薬量</text>
+<text x="58" y="244" font-size="16" fill="#1C2B21" text-anchor="start">薬剤の登録</text>
+<text x="58" y="271" font-size="16" fill="#1C2B21" text-anchor="start">前回と同じ薬液の読み込み</text>
+<rect x="343" y="155" width="291" height="150" rx="10" fill="#F4F8F3" stroke="#2F6B45" stroke-width="2"/>
+<text x="361" y="187" font-size="19" fill="#1C2B21" text-anchor="start" font-weight="700">作業予定・進捗確認</text>
+<text x="361" y="217" font-size="16" fill="#1C2B21" text-anchor="start">圃場・薬剤・投下量を決める</text>
+<text x="361" y="244" font-size="16" fill="#1C2B21" text-anchor="start">進捗地図で実績を入力</text>
+<text x="361" y="271" font-size="16" fill="#1C2B21" text-anchor="start">予定と実績を送信</text>
+<rect x="646" y="155" width="291" height="150" rx="10" fill="#F4F8F3" stroke="#2F6B45" stroke-width="2"/>
+<text x="664" y="187" font-size="19" fill="#1C2B21" text-anchor="start" font-weight="700">圃場登録・圃場一覧</text>
+<text x="664" y="217" font-size="16" fill="#1C2B21" text-anchor="start">地図で圃場を囲んで登録</text>
+<text x="664" y="244" font-size="16" fill="#1C2B21" text-anchor="start">面積は自動で計算</text>
+<text x="664" y="271" font-size="16" fill="#1C2B21" text-anchor="start">名前・作物・地区の管理</text>
+<rect x="949" y="155" width="291" height="150" rx="10" fill="#F4F8F3" stroke="#2F6B45" stroke-width="2"/>
+<text x="967" y="187" font-size="19" fill="#1C2B21" text-anchor="start" font-weight="700">防除記録</text>
+<text x="967" y="217" font-size="16" fill="#1C2B21" text-anchor="start">期間・圃場・薬剤で絞り込み</text>
+<text x="967" y="244" font-size="16" fill="#1C2B21" text-anchor="start">CSV出力・印刷</text>
+<text x="967" y="271" font-size="16" fill="#1C2B21" text-anchor="start">別チームの記録も閲覧</text>
+<rect x="1252" y="155" width="291" height="150" rx="10" fill="#F4F8F3" stroke="#2F6B45" stroke-width="2"/>
+<text x="1270" y="187" font-size="19" fill="#1C2B21" text-anchor="start" font-weight="700">設定</text>
+<text x="1270" y="217" font-size="16" fill="#1C2B21" text-anchor="start">記録者名・チームコード</text>
+<text x="1270" y="244" font-size="16" fill="#1C2B21" text-anchor="start">表示単位・作物</text>
+<text x="1270" y="271" font-size="16" fill="#1C2B21" text-anchor="start">農薬データ・地図</text>
+<text x="40" y="355" font-size="20" fill="#2F6B45" text-anchor="start" font-weight="700">② チームで共有するしくみ ─ 常時つないだ接続はなく、送る・受け取るときだけ通信します</text>
+<rect x="40" y="385" width="420" height="250" rx="10" fill="#F4F8F3" stroke="#2F6B45" stroke-width="2"/>
+<text x="58" y="417" font-size="19" fill="#1C2B21" text-anchor="start" font-weight="700">あなたの端末</text>
+<text x="58" y="447" font-size="16" fill="#1C2B21" text-anchor="start">localStorage：圃場・作業・薬剤・設定</text>
+<text x="58" y="474" font-size="16" fill="#1C2B21" text-anchor="start">IndexedDB：農薬データ</text>
+<text x="58" y="501" font-size="16" fill="#1C2B21" text-anchor="start">圏外でも記録できます</text>
+<text x="58" y="528" font-size="16" fill="#1C2B21" text-anchor="start"></text>
+<text x="58" y="555" font-size="16" fill="#1C2B21" text-anchor="start">自動で送る：圃場・薬剤の変更</text>
+<text x="58" y="582" font-size="16" fill="#1C2B21" text-anchor="start">ボタンで送る：作業予定・実績</text>
+<rect x="580" y="385" width="420" height="250" rx="10" fill="#EAF3FA" stroke="#2A5F80" stroke-width="2"/>
+<text x="598" y="417" font-size="19" fill="#1C2B21" text-anchor="start" font-weight="700">Supabase（共有データベース）</text>
+<text x="598" y="447" font-size="16" fill="#1C2B21" text-anchor="start">端末は匿名ログインで接続</text>
+<text x="598" y="474" font-size="16" fill="#1C2B21" text-anchor="start">チームコードごとに分けて保存</text>
+<text x="598" y="501" font-size="16" fill="#1C2B21" text-anchor="start">読めるのは参加した端末だけ（RLS）</text>
+<text x="598" y="528" font-size="16" fill="#1C2B21" text-anchor="start">同時編集はサーバーの番号(rev)で判定</text>
+<text x="598" y="555" font-size="16" fill="#1C2B21" text-anchor="start">削除は印を付けて他の端末へ伝える</text>
+<text x="598" y="582" font-size="16" fill="#1C2B21" text-anchor="start">Storage「chemdb」：農薬データ（非公開）</text>
+<rect x="1120" y="385" width="427" height="250" rx="10" fill="#F4F8F3" stroke="#2F6B45" stroke-width="2"/>
+<text x="1138" y="417" font-size="19" fill="#1C2B21" text-anchor="start" font-weight="700">仲間の端末</text>
+<text x="1138" y="447" font-size="16" fill="#1C2B21" text-anchor="start">同じチームコードの端末どうし</text>
+<text x="1138" y="474" font-size="16" fill="#1C2B21" text-anchor="start">大文字と小文字は区別されます</text>
+<text x="1138" y="501" font-size="16" fill="#1C2B21" text-anchor="start"></text>
+<text x="1138" y="528" font-size="16" fill="#1C2B21" text-anchor="start">受け取るもの：</text>
+<text x="1138" y="555" font-size="16" fill="#1C2B21" text-anchor="start">圃場・薬剤・作業予定・実績</text>
+<line x1="462" y1="510" x2="576" y2="510" stroke="#2F6B45" stroke-width="3" marker-end="url(#a)" marker-start="url(#a)"/>
+<line x1="1002" y1="510" x2="1116" y2="510" stroke="#2F6B45" stroke-width="3" marker-end="url(#a)" marker-start="url(#a)"/>
+<text x="520" y="495" font-size="15" fill="#1C2B21" text-anchor="middle">送受信</text>
+<text x="1060" y="495" font-size="15" fill="#1C2B21" text-anchor="middle">送受信</text>
+<line x1="790" y1="637" x2="790" y2="716" stroke="#2F6B45" stroke-width="3" marker-end="url(#a)"/>
+<text x="808" y="682" font-size="16" fill="#1C2B21" text-anchor="start">1時間ごとに取りに行く（Code.gs の syncFromSupabase）</text>
+<rect x="580" y="720" width="420" height="190" rx="10" fill="#F5F0E4" stroke="#7A6414" stroke-width="2"/>
+<text x="598" y="752" font-size="19" fill="#1C2B21" text-anchor="start" font-weight="700">Googleスプレッドシート（控え）</text>
+<text x="598" y="782" font-size="16" fill="#1C2B21" text-anchor="start">圃場マスタ／作業／薬剤マスタ</text>
+<text x="598" y="809" font-size="16" fill="#1C2B21" text-anchor="start">防除記録（台帳・散布済の記録）</text>
+<text x="598" y="836" font-size="16" fill="#1C2B21" text-anchor="start"></text>
+<text x="598" y="863" font-size="16" fill="#1C2B21" text-anchor="start">毎日1回 Supabase を呼び、休止を防ぐ</text>
+<rect x="40" y="720" width="420" height="190" rx="10" fill="#F4F8F3" stroke="#2F6B45" stroke-width="2"/>
+<text x="58" y="752" font-size="19" fill="#1C2B21" text-anchor="start" font-weight="700">アプリの配り方</text>
+<text x="58" y="782" font-size="16" fill="#1C2B21" text-anchor="start">GitHub Pages から配信</text>
+<text x="58" y="809" font-size="16" fill="#1C2B21" text-anchor="start">Service Worker がファイルを保存し、</text>
+<text x="58" y="836" font-size="16" fill="#1C2B21" text-anchor="start">圏外でも起動できます</text>
+<text x="58" y="863" font-size="16" fill="#1C2B21" text-anchor="start">版が上がると自動で切り替わります</text>
+<rect x="1120" y="720" width="427" height="190" rx="10" fill="#F4F8F3" stroke="#2F6B45" stroke-width="2"/>
+<text x="1138" y="752" font-size="19" fill="#1C2B21" text-anchor="start" font-weight="700">外部の地図・住所検索</text>
+<text x="1138" y="782" font-size="16" fill="#1C2B21" text-anchor="start">国土地理院：地図タイル・住所検索</text>
+<text x="1138" y="809" font-size="16" fill="#1C2B21" text-anchor="start">Google マップ（任意）：</text>
+<text x="1138" y="836" font-size="16" fill="#1C2B21" text-anchor="start">APIキーを端末ごとに設定</text>
+<text x="1138" y="863" font-size="16" fill="#1C2B21" text-anchor="start">現在地はチームやDBに送りません</text>
+<rect x="40" y="945" width="1507" height="135" rx="10" fill="#F6E4E0" stroke="#9A3B26" stroke-width="2"/>
+<text x="58" y="977" font-size="19" fill="#1C2B21" text-anchor="start" font-weight="700">気をつけること</text>
+<text x="58" y="1007" font-size="16" fill="#1C2B21" text-anchor="start">チームコードを知っている人は、そのチームの記録を読み書きできます。推測されにくい文字列にして、外部に知らせないでください。</text>
+<text x="58" y="1034" font-size="16" fill="#1C2B21" text-anchor="start">適用作物・希釈倍率・使用時期・総使用回数は、製品のラベルと FAMIC の登録情報で確認してください。</text>
 </svg>

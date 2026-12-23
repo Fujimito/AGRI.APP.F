@@ -1,7 +1,7 @@
 // Code.gs を Node 上で動かすための張りぼて。
 //
-// Google Apps Script でしか動かないコードを、テスト(tools/gastest.cjs)と
-// ローカル確認用サーバー(tools/fakegas.cjs)の両方から呼べるようにする。
+// Google Apps Script でしか動かないコードを、テスト(tools/gastest.cjs)から
+// 呼べるようにする。
 // Code.gs 本体には手を入れない。検証したいのは「シートに何を書いたか」
 // 「何を返したか」であって、Googleの実装そのものではないため張りぼてで足りる。
 //
