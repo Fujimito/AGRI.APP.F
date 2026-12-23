@@ -16,3 +16,7 @@ tools/__pycache__/
 # superpowers スキルの作業用ディレクトリ(計画の台帳・レビュー用の差分・試作)。
 # 成果物ではないのでコミットしない。
 .superpowers/
+
+# 同梱する React と Astryx を作るときの作業ファイル(tools/astryx/build.mjs)
+tools/astryx/node_modules/
+tools/astryx/out/

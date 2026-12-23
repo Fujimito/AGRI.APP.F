@@ -37,6 +37,8 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default" />
 <meta name="apple-mobile-web-app-title" content="防除記録" />
 <title>農薬散布防除記録</title>
+<!-- app.js の APP_VERSION、sw.js の CACHE_VERSION と同じ番号にする。sw.js が取り込むときに確かめる -->
+<meta name="app-version" content="v9.63" />
 <link rel="manifest" href="./manifest.json" />
 <link rel="icon" href="./icon-192.png" />
 <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
@@ -190,8 +192,11 @@
 </head>
 <body>
 <div id="root"></div>
-<script src="./react.production.min.js"></script>
-<script src="./react-dom.production.min.js"></script>
+<!-- React と Astryx。v9.62 の sw.js は、この index.html だけを先に控えへ入れることがある。
+     そのとき部品はまだ端末に無く、圏外や遅い電波では開かないため、控えに残る以前の React を先に試す。
+     v9.63 以降の sw.js は以前の React に空を返すので、すぐ下の行で部品を読む -->
+<script>if(navigator.serviceWorker&&navigator.serviceWorker.controller)document.write('<script src="./react.production.min.js"><\/script><script src="./react-dom.production.min.js"><\/script>')</script>
+<script>if(!window.React||!window.ReactDOM)document.write('<script src="./astryx.bundle.js"><\/script>')</script>
 <script src="./leaflet.js"></script>
 <script src="./app.js"></script>
 <script>
