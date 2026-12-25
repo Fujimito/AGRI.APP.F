@@ -43,7 +43,40 @@ const FIELDS = [["見本1号田", 54.29], ["見本2号田", 64.17], ["見本3号
     const wait = () => p.waitForTimeout(700); // 開閉の動きが終わるまで
     const shot = async (loc, name) => { await wait(); await loc.screenshot({ path: path.join(OUT, name + ".png") }); };
     const step = k => p.locator(".ax-step", { has: p.locator("#prep-" + k) });
-    await p.locator(".app-tabbar button", { hasText: "作業予定" }).click();
+    const tab = async i => { await p.locator(".app-tabbar button").nth(i).click(); await wait(); };
+    const PHONE = { width: 390, height: 844 };
+    // 圃場の登録(全画面で囲む → 名前を入れる → 一覧)
+    await p.setViewportSize(PHONE);
+    await tab(2);
+    await btn("地図を全画面で見る").click();
+    await btn("圃場を囲む").click();
+    await wait();
+    const map = await p.locator("[data-map-box]:visible").boundingBox();
+    for (const [x, y] of [[0.14, 0.2], [0.6, 0.18], [0.64, 0.4], [0.18, 0.42]]) {
+      await p.mouse.click(map.x + map.width * x, map.y + map.height * y);
+      await p.waitForTimeout(450);
+    }
+    await wait();
+    await p.screenshot({ path: path.join(OUT, "f1-draw.png") });
+    await btn("名前を入れて登録へ").click();
+    await p.getByLabel("圃場名(必須)").fill("見本4号田");
+    await p.getByLabel("地区(任意)").fill("見本地区");
+    await p.getByRole("heading", { name: "圃場を登録" }).click();
+    await wait();
+    await p.screenshot({ path: path.join(OUT, "f2-name.png") });
+    await btn("地図に戻る").click();
+    await wait();
+    await p.getByRole("button", { name: "やめる", exact: true }).first().click();
+    await wait();
+    await btn("囲むのをやめる").click();
+    await wait();
+    await btn("全画面をやめる").click();
+    await p.getByText("圃場一覧", { exact: true }).first().click();
+    await btn(/^見本地区/).click();
+    await wait();
+    await p.screenshot({ path: path.join(OUT, "f3-list.png") });
+    await p.setViewportSize({ width: 390, height: 2000 });
+    await tab(1);
     await wait();
     if (!await p.locator("#prep-fields").count()) await btn(/^本日の作業圃場登録/).click();
     if (await p.locator("#prep-fields").getAttribute("aria-expanded") !== "true") await p.locator("#prep-fields").click();
@@ -66,7 +99,7 @@ const FIELDS = [["見本1号田", 54.29], ["見本2号田", 64.17], ["見本3号
     await p.setViewportSize({ width: 390, height: 844 }); // 地図は画面いっぱいに開くので、実際の縦横比にする
     await p.getByText("作業圃場(地図)", { exact: true }).click();
     await wait();
-    const label = await p.locator(".field-label .fl-inner", { hasText: "見本1号田" }).boundingBox();
+    const label = await p.locator(".field-label .fl-inner:visible", { hasText: "見本1号田" }).boundingBox();
     await p.mouse.click(label.x + label.width / 2, label.y + label.height / 2);
     await btn(/実績入力/).click();
     await p.getByLabel("1回目の散布量(L)").fill("4.3");
@@ -77,7 +110,34 @@ const FIELDS = [["見本1号田", 54.29], ["見本2号田", 64.17], ["見本3号
     await btn("実績を保存").click();
     await wait();
     await btn(/本日の予定に戻る/).click();
+    await p.waitForTimeout(6000); // 「保存しました」の知らせが消えるまで待つ
     await shot(p.locator(".ax-prog").locator("xpath=../.."), "6-summary");
+    // 希釈計算(作業で決めた薬剤を読み込む)
+    await p.setViewportSize({ width: 390, height: 2000 });
+    await tab(0);
+    await btn(/の薬剤を使う/).click();
+    await wait();
+    const top = await p.getByText("調合結果", { exact: true }).boundingBox();
+    const end = await p.locator(".app-tabbar").boundingBox();
+    const cards = await p.locator("main .astryx-card:visible, .ax .astryx-card:visible").evaluateAll(l => Math.max(...l.map(e => e.getBoundingClientRect().bottom)));
+    await p.screenshot({ path: path.join(OUT, "c1-calc.png"), clip: { x: 0, y: top.y - 24, width: 390, height: Math.min(cards, end.y) - top.y + 36 } });
+    // 防除記録(3圃場とも散布済にして見せる)
+    await p.evaluate(() => {
+      const w = JSON.parse(localStorage.getItem("tankmix:works"));
+      const chems = w.find(x => x.reported).chems;
+      w.forEach(x => { if (!x.reported) Object.assign(x, { done: true, reported: true, reportDate: x.workDate, sprayedL: Math.round(x.snapshot.areaA * 0.8) / 10, chems, recorder: "見本" }); });
+      localStorage.setItem("tankmix:works", JSON.stringify(w));
+    });
+    await p.reload();
+    await p.setViewportSize(PHONE);
+    await tab(3);
+    await p.screenshot({ path: path.join(OUT, "r1-records.png") });
+    const bar = await p.locator(".app-tabbar").boundingBox();
+    await p.screenshot({ path: path.join(OUT, "t1-tabs.png"), clip: bar });
+    await tab(4);
+    await btn(/^共有とチーム/).click();
+    await wait();
+    await p.screenshot({ path: path.join(OUT, "s1-settings.png") });
     if (errors.length) throw new Error("画面でエラー: " + errors.join(" / "));
     console.log(fs.readdirSync(OUT).join("\n"));
   } finally {
