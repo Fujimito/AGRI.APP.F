@@ -78,10 +78,26 @@ async function serve(dir) {
 }
 
 let browser;
-async function openApp({ width = 390, storage = SAMPLE, dir = ROOT, sw = false, touch = false } = {}) {
+// Google マップの代わり。地図は描かず、置かれた図形と受け取った操作だけを覚える
+const GMAP = `(() => {
+  const G = window.__gm = { shapes: new Set(), maps: 0 };
+  class Obj { constructor(o) { this.o = { ...o }; this.h = {}; this.setMap(this.o.map); }
+    addListener(k, f) { (this.h[k] = this.h[k] || []).push(f); return { remove() {} }; }
+    fire(k, e) { (this.h[k] || []).forEach(f => f(e)); }
+    setMap(m) { m ? G.shapes.add(this) : G.shapes.delete(this); } setPath() {} setPaths() {} getPosition() { const p = this.o.position; return new LatLng(p.lat, p.lng); } }
+  class LatLng { constructor(a, b) { this.a = a; this.b = b; } lat() { return this.a; } lng() { return this.b; } }
+  class Map2 { constructor(el, o) { this.o = o; this.h = {}; this.el = el; G.map = this; G.maps++; }
+    addListener(k, f) { this.h[k] = f; } click(lat, lng) { this.h.click({ latLng: new LatLng(lat, lng) }); }
+    getZoom() { return this.o.zoom; } setZoom(z) { this.o.zoom = z; } setCenter(c) { this.o.center = c; } setMapTypeId(t) { this.o.mapTypeId = t; } setOptions(o) { Object.assign(this.o, o); } getProjection() { return null; } }
+  class Marker extends Obj {} class Polygon extends Obj {} class Polyline extends Obj {}
+  window.google = { maps: { Map: Map2, Marker, Polygon, Polyline, LatLng, event: { trigger() {}, clearInstanceListeners() {} }, SymbolPath: { CIRCLE: 0 }, ControlPosition: { LEFT_TOP: 5, RIGHT_BOTTOM: 9 } } };
+  const cb = new URL(document.currentScript.src).searchParams.get("callback");
+  if (cb && window[cb]) setTimeout(window[cb], 0);
+})()`;
+async function openApp({ width = 390, height = 844, storage = SAMPLE, dir = ROOT, sw = false, touch = false, gmap = false } = {}) {
   const server = await serve(dir);
   const ctx = await browser.newContext({
-    viewport: { width, height: 844 }, locale: "ja-JP", timezoneId: "Asia/Tokyo",
+    viewport: { width, height }, geolocation: { latitude: 32.7003, longitude: 130.7005 }, permissions: ["geolocation"], locale: "ja-JP", timezoneId: "Asia/Tokyo",
     serviceWorkers: sw ? "allow" : "block", hasTouch: touch, isMobile: touch
   });
   const page = await ctx.newPage();
@@ -89,7 +105,8 @@ async function openApp({ width = 390, storage = SAMPLE, dir = ROOT, sw = false, 
   const errors = [], outside = [];
   page.on("pageerror", e => errors.push(e.message));
   page.on("dialog", d => d.accept());
-  await ctx.route(u => u.hostname !== "localhost", r => { outside.push(new URL(r.request().url()).hostname); return r.abort(); });
+  await ctx.route(u => u.hostname !== "localhost", r => { const h = new URL(r.request().url()).hostname; outside.push(h);
+    return gmap && gmap.on && h === "maps.googleapis.com" ? r.fulfill({ contentType: "text/javascript", body: GMAP }) : r.abort(); });
   await page.goto(server.url);
   await page.evaluate(s => { localStorage.clear(); Object.keys(s).forEach(k => localStorage.setItem(k, s[k])); }, storage);
   await page.reload();
@@ -128,7 +145,7 @@ const audit = (page, sel = ".ax") => page.evaluate(sel => {
     if (el.tagName !== "BUTTON" && parseFloat(getComputedStyle(el).fontSize) < 16) out.push(name + " の文字が小さい");
   });
   root.querySelectorAll("*").forEach(el => {
-    if ([...el.childNodes].some(n => n.nodeType === 3 && n.data.trim()) && el.checkVisibility() && el.getBoundingClientRect().width > 1 && parseFloat(getComputedStyle(el).fontSize) < 13) out.push("13px未満: " + el.textContent.slice(0, 12));
+    if (!el.closest("[data-map-box]") && [...el.childNodes].some(n => n.nodeType === 3 && n.data.trim()) && el.checkVisibility() && el.getBoundingClientRect().width > 1 && parseFloat(getComputedStyle(el).fontSize) < 13) out.push("13px未満: " + el.textContent.slice(0, 12));
   });
   return [...new Set(out)];
 }, sel);
@@ -1046,7 +1063,7 @@ const TESTS = {
     check("登録薬剤が並ぶ", await a.page.getByText("見本剤A").first().isVisible(), true);
     await a.tab("圃場登録");
     await a.page.locator(".leaflet-container").first().waitFor();
-    await a.btn("圃場一覧").click();
+    await a.seg("圃場一覧");
     await a.page.getByText("見本地区", { exact: false }).locator("visible=true").first().click();
     await a.page.locator(":text(\"見本1号田\"):visible").first().waitFor();
     await a.tab("防除記録");
@@ -1060,6 +1077,433 @@ const TESTS = {
     await a.tab("作業予定");
     check("単位が作業タブに反映", await a.page.getByText("5.43 反").first().isVisible(), true);
     check("tabs 画面のエラー", a.errors, []);
+    await a.close();
+  },
+
+  // 圃場登録(地図)。新旧で同じ操作をして、同じ圃場が登録されること
+  async map() {
+    const results = {};
+    // 保存するときと同じ桁に丸めた形。形を変えずに保存したかどうかは、座標の一致で決まる
+    const rounded = FIELDS.map(f => ({ ...f, polygon: f.polygon.map(q => q.map(n => +n.toFixed(6))) }));
+    const mapBox = a => a.page.locator("[data-map-box]:visible").boundingBox();
+    const tap = async (a, x, y) => { const b = await mapBox(a); await a.page.mouse.click(b.x + b.width * x, b.y + b.height * y); await a.page.waitForTimeout(450); };
+    const strip = f => { const { id, updatedAt, ...r } = f; return r; };
+    await Promise.all([["new", false], ["old", false], ["new", true]].map(async ([ui, touch]) => {
+      const isNew = ui === "new", L = ui + (touch ? "(指)" : "");
+      const a = await openApp({ touch, storage: { ...SAMPLE, "tankmix:fields": JSON.stringify(rounded), "tankmix:workui": ui } });
+      await a.tab("圃場登録");
+      await a.page.locator(".leaflet-container").waitFor();
+      await a.page.waitForTimeout(500);
+      const field = (n, t) => isNew ? a.page.getByLabel(n + (n === "圃場名" ? "(必須)" : "(任意)")).fill(t) : a.page.getByPlaceholder(n === "圃場名" ? "圃場名 ※必須" : n === "作物" ? "作物名(任意)" : "地区(任意)").fill(t);
+      const corners = () => a.page.locator(".vtx").count();
+      // 登録済みの圃場を開いて、形を変えずに名前だけ変える。登録した面積は残る
+      await a.page.waitForTimeout(500);
+      const open1 = async () => { const b = await a.page.locator(".field-label", { hasText: "見本1号田" }).boundingBox(); await a.page.mouse.click(b.x + b.width / 2, b.y + b.height / 2); await a.page.waitForTimeout(300); };
+      await open1();
+      check(L + " 名前が入っている", await (isNew ? a.page.getByLabel("圃場名(必須)") : a.page.getByPlaceholder("圃場名 ※必須")).inputValue(), "見本1号田");
+      if (isNew) {
+        await a.btn("やめる").click();
+        check(L + " 触っていなければ尋ねずにやめる", [await a.page.locator("dialog[open]").count(), await corners()], [0, 0]);
+        await a.page.waitForTimeout(700);
+        await open1();
+      }
+      await field("圃場名", "見本1号田 東");
+      await a.btn(/^この圃場を保存/).click();
+      const f1 = (await a.read("tankmix:fields")).find(f => f.id === "ui-f1");
+      check(L + " 形を変えなければ面積が残る", [f1.name, f1.areaA], ["見本1号田 東", 54.29]);
+      await a.page.waitForTimeout(700);
+      await a.btn(/圃場を囲む/).click();
+      await a.page.waitForTimeout(400);
+      for (const [x, y] of [[.3, .35], [.6, .35], [.6, .7], [.3, .7], [.2, .5]]) await tap(a, x, y);
+      check(L + " 角が5つ", await corners(), 5);
+      await a.btn(/1つ戻す/).click();
+      check(L + " 1つ戻す", await corners(), 4);
+      if (isNew) await a.seg("動かす"); else await a.btn(/頂点を追加:ON/).click();
+      await tap(a, .45, .85);
+      check(L + " 動かすの間は増えない", await corners(), 4);
+      // 角を動かしている途中も面積が変わる
+      const area = () => a.page.evaluate(() => { const el = [...document.querySelectorAll("main *")].find(e => /^(B|STRONG)$/.test(e.tagName) && /面積/.test(e.parentElement.textContent) && e.checkVisibility()); return parseFloat(el.textContent.replace(/,/g, "")); });
+      if (!touch) {
+        await a.page.locator(".vtx").nth(0).scrollIntoViewIfNeeded();
+        const c = await a.page.locator(".vtx").nth(2).boundingBox(), before = await area();
+        await a.page.mouse.move(c.x + 8, c.y + 8); await a.page.mouse.down(); await a.page.mouse.move(c.x + 28, c.y + 18, { steps: 4 }); await a.page.waitForTimeout(80);
+        check(L + " 動かしている途中も面積が増える", await area() > before, true);
+        await a.page.mouse.up();
+        await a.page.waitForTimeout(100);
+      }
+      if (isNew) await a.seg("消す"); else await a.btn(/頂点を消す:OFF/).click();
+      await a.page.locator(".vtx").nth(3).click();
+      check(L + " 消す", await corners(), 3);
+      await a.btn(/1つ戻す/).click();
+      await field("圃場名", " 見本新田 "); await field("作物", "大豆"); await field("地区", "見本地区");
+      await a.btn(/^この圃場を登録/).click();
+      const made = (await a.read("tankmix:fields")).find(f => f.name === "見本新田");
+      check(L + " 登録した形", [made && made.polygon.length, made && made.areaA > 0, (await a.read("tankmix:crops") || []).includes("大豆")], [4, true, true]);
+      results[L] = strip(made);
+
+      await a.btn(/現在地/).click();
+      await a.page.locator(".leaflet-tooltip", { hasText: "現在地" }).waitFor();
+      await a.btn(isNew ? "地図表示に替える" : /地図表示/).click();
+      check(L + " 地図表示", await a.page.locator('img[src*="/std/"]').count() > 0, true);
+      check(L + " Supabase へ通信していない", supabaseOf(a.outside), []);
+      check(L + " map 画面のエラー", a.errors, []);
+      await a.close();
+    }));
+    // 画面の配置が違うので座標は比べない。登録される項目と値をそろえて比べる
+    const shape = r => Object.keys(r).sort().map(k => k + ":" + (["polygon", "center", "areaA"].includes(k) ? typeof r[k] : r[k]));
+    check("新旧で登録される項目が同じ", shape(results["new"]), shape(results["old"]));
+  },
+
+  // 全画面と、やめる・打ち直すの確認、画面の新旧の切り替え、エラー
+  async mapfull() {
+    const tap = async (a, x, y) => { const b = await a.page.locator("[data-map-box]:visible").boundingBox(); await a.page.mouse.click(b.x + b.width * x, b.y + b.height * y); await a.page.waitForTimeout(420); };
+    const start = async o => { const a = await openApp(o); await a.tab("圃場登録"); await a.page.locator(".leaflet-container").waitFor(); await a.page.waitForTimeout(400); return a; };
+    const corners = a => a.page.locator(".vtx").count();
+    const tri = async a => { for (const [x, y] of [[.3, .3], [.6, .3], [.6, .6]]) await tap(a, x, y); };
+    const dlg = a => a.page.locator('dialog[role="alertdialog"][open]');
+    const answer = async (a, name) => { await dlg(a).waitFor(); await a.page.waitForTimeout(650); await dlg(a).getByRole("button", { name }).click(); await a.page.waitForTimeout(700); };
+    await Promise.all([async () => {
+      const a = await start({ touch: true });
+      await a.btn("地図を全画面で見る").click();
+      check("全画面では下のタブを隠す", await a.page.locator(".app-tabbar").isVisible(), false);
+      await a.btn("圃場を囲む").click();
+      await a.page.waitForTimeout(500);
+      await tri(a);
+      const label = "名前を入れて登録へ";
+      const inView = await a.page.getByRole("button", { name: label }).evaluate(b => { const r = b.getBoundingClientRect(); return r.bottom <= innerHeight && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2).closest("button") === b; });
+      check("全画面で下のボタンが見えて押せる", inView, true);
+      check("全画面の大きさ", await audit(a.page, ".axm-draw"), []);
+      if (process.env.UITEST_SHOTS) await a.page.screenshot({ path: path.join(process.env.UITEST_SHOTS, "map-full.png") });
+      await a.btn("打ち直す").click(); await answer(a, "やめる");
+      check("打ち直すを「やめる」と残る", await corners(a), 3);
+      await a.btn("打ち直す").click(); await answer(a, "すべて消す");
+      check("打ち直す", await corners(a), 0);
+      await tri(a);
+      await a.page.getByRole("button", { name: "やめる", exact: true }).first().click(); await answer(a, "続ける");
+      check("囲むのを続ける", await corners(a), 3);
+      await a.btn(label).click();
+      await a.page.getByLabel("圃場名(必須)").fill("見本甲");
+      if (process.env.UITEST_SHOTS) { await a.page.waitForTimeout(500); await a.page.screenshot({ path: path.join(process.env.UITEST_SHOTS, "map-name.png") }); }
+      await a.btn(/^この圃場を登録/).click();
+      await a.page.waitForTimeout(900);
+      check("続けて次を囲める", [(await a.read("tankmix:fields")).length, await corners(a), await a.page.locator(".axm-draw").count(), await a.page.locator("dialog[open]").count()], [4, 0, 1, 0]);
+      await tap(a, .5, .4);
+      await a.page.getByRole("button", { name: "やめる", exact: true }).first().click(); await answer(a, "囲むのをやめる");
+      check("囲むのをやめる", [await corners(a), await a.btn("圃場を囲む").isVisible(), (await a.read("tankmix:fields")).length], [0, true, 4]);
+      await a.btn("全画面をやめる").click();
+      check("全画面から戻る", await a.page.locator(".app-tabbar").isVisible(), true);
+      check("mapfull 画面のエラー", a.errors, []);
+      await a.close();
+    }, async () => {
+      const a = await start({});
+      await a.btn("圃場を囲む").click();
+      await a.page.waitForTimeout(500);
+      for (const [x, y] of [[.3, .3], [.6, .6], [.6, .3], [.3, .6]]) await tap(a, x, y); // ねじれた形
+      check("交差の知らせ", [await a.page.getByText("線が交差しています").isVisible(), await a.btn("線の交差を直してください").isDisabled()], [true, true]);
+      await a.btn("角の並び順を直す").click();
+      check("並び順を直す", await a.page.getByText("線が交差しています").isVisible(), false);
+      await a.page.getByLabel("圃場名(必須)").fill("途中の名前");
+      await a.seg("圃場一覧");
+      check("一覧では作図の欄を出さない", await a.page.getByLabel("圃場名(必須)").count(), 0);
+      await a.seg("地図");
+      check("一覧から戻っても残る", await corners(a), 4);
+      const ui = async v => { await a.tab("設定"); if (!await a.page.locator('option[value="old"]').count()) await a.btn("画面の新旧").click(); await a.page.locator("select", { has: a.page.locator('option[value="old"]') }).selectOption(v); await a.tab("圃場登録"); await a.page.waitForTimeout(500); };
+      await ui("old");
+      check("囲む途中で以前の画面へ", [await corners(a), await a.page.getByPlaceholder("圃場名 ※必須").inputValue(), await a.page.locator("main .ax:visible").count()], [4, "途中の名前", 0]);
+      await ui("new");
+      check("新しい画面へ戻しても残る", [await corners(a), await a.page.getByLabel("圃場名(必須)").inputValue()], [4, "途中の名前"]);
+      await a.page.evaluate(() => { window.Astryx = { ...window.Astryx, Card: () => { throw new Error("試験用のエラー"); } }; });
+      await a.btn("1つ戻す").click();
+      check("途中で壊れても、打った角が残り以前の画面で続けられる", [await corners(a), await a.page.getByText("新しい画面を表示できなかったため").count(), await a.page.getByPlaceholder("圃場名 ※必須").inputValue()], [4, 1, "途中の名前"]);
+      await a.close();
+    }, ...[[320, 640], [390, 844], [1024, 768], [844, 390]].map(([width, height]) => async () => {
+      const a = await start({ width, height, touch: width < 1000 });
+      const shot = n => process.env.UITEST_SHOTS && a.page.screenshot({ path: path.join(process.env.UITEST_SHOTS, width + "-map-" + n + ".png") });
+      const over = () => a.page.evaluate(() => { // 地図に重ねたボタンどうしが重ならないこと、地図の枠から出ないこと
+        const m = document.querySelector(".axm").getBoundingClientRect(), r = [...document.querySelectorAll(".axm-side button, .axm-main button, .axm-draw .ax, .leaflet-control-zoom")].map(e => e.getBoundingClientRect());
+        return r.some(q => q.bottom > m.bottom + 1 || q.top < m.top - 1 || q.right > innerWidth) || r.some((p, i) => r.some((q, k) => k > i && p.left < q.right - 1 && q.left < p.right - 1 && p.top < q.bottom - 1 && q.top < p.bottom - 1));
+      });
+      const L = width + "x" + height + " ";
+      check(L + "地図", [await audit(a.page, "main"), await over()], [[], false]); await shot("top");
+      await a.btn("圃場を囲む").click(); await a.page.waitForTimeout(500);
+      await tap(a, .3, .4);
+      check(L + "囲む", [await audit(a.page, "main"), await over()], [[], false]); await shot("draw");
+      await a.btn("地図を全画面で見る").click(); await a.page.waitForTimeout(500);
+      check(L + "全画面", [await audit(a.page, ".axm"), await over()], [[], false]); await shot("full");
+      check(L + "全画面の地図の高さが残る", (await a.page.locator("[data-map-box]:visible").boundingBox()).height > 240, true);
+      check(L + "画面のエラー", a.errors, []);
+      await a.close();
+    })].map(f => f()));
+  },
+
+  // 点検で見つかった押し間違い(v9.68)。素早い2回押し、打ち直したあと、横向き、確認の間の変更
+  async slips() {
+    const twice = async (a, loc, wait = 200) => { const b = await loc.boundingBox(); const x = b.x + b.width / 2, y = b.y + b.height / 2; await a.page.mouse.click(x, y); await a.page.waitForTimeout(wait); await a.page.mouse.click(x, y); await a.page.waitForTimeout(700); };
+    const open = async o => { const a = await openApp({ touch: true, ...o }); await a.tab("圃場登録"); await a.page.locator(".leaflet-container").waitFor(); await a.page.waitForTimeout(400); return a; };
+    const tap = async (a, x, y) => { const b = await a.page.locator("[data-map-box]:visible").boundingBox(); await a.page.mouse.click(b.x + b.width * x, b.y + b.height * y); await a.page.waitForTimeout(420); };
+    const corners = a => a.page.locator(".vtx").count();
+    await Promise.all([async () => {
+      const a = await open({});
+      await a.btn("地図を全画面で見る").click(); await a.page.waitForTimeout(300);
+      const b = await a.page.locator(".field-label", { hasText: "見本1号田" }).boundingBox();
+      await a.page.mouse.click(b.x + b.width / 2, b.y + b.height / 2); await a.page.waitForTimeout(700);
+      const before = await a.read("tankmix:fields");
+      await twice(a, a.btn("名前を確かめて保存へ"), 150);
+      check("確かめる前に保存されない", [await a.read("tankmix:fields"), await a.page.getByLabel("圃場名(必須)").isVisible()], [before, true]);
+      await a.btn("地図に戻る").click(); await a.page.waitForTimeout(700);
+      await a.seg("消す");
+      await a.btn("打ち直す").click(); await a.page.waitForTimeout(650);
+      await a.btn("すべて消す").click(); await a.page.waitForTimeout(700);
+      await tap(a, .3, .3); await tap(a, .5, .3);
+      check("打ち直したあとは、すぐ打てる", await corners(a), 2);
+      check("slips1 画面のエラー", a.errors, []);
+      await a.close();
+    }, async () => {
+      const a = await open({});
+      await a.btn("圃場を囲む").click(); await a.page.waitForTimeout(700);
+      check("囲む間も住所を探せる", await a.page.getByLabel("住所・地名で地図を動かす").isVisible(), true);
+      for (const [x, y] of [[.3, .3], [.6, .3], [.6, .7]]) await tap(a, x, y);
+      await a.page.getByLabel("圃場名(必須)").fill("見本乙");
+      const save = a.btn(/^この圃場を登録/); await save.scrollIntoViewIfNeeded();
+      await twice(a, save);
+      check("登録の2回押しで、次の作図が始まらない", [(await a.read("tankmix:fields")).length, await a.btn("圃場を囲む").isVisible()], [4, true]);
+      await a.seg("圃場一覧"); await a.btn(/^見本地区/).click(); await a.page.waitForTimeout(700);
+      for (const name of [/見本1号田/, /見本2号田/, /見本3号田/, "この地区をまとめて操作"]) for (const wait of [150, 300]) {
+        const el = typeof name === "string" ? a.btn(name) : a.page.locator(".ax-line", { hasText: name });
+        await el.scrollIntoViewIfNeeded(); await twice(a, el, wait);
+        check("2回押しても、下から出た画面で止まる " + name + wait, [await a.page.locator("dialog[open]").count(), await a.page.getByText("地図で非表示").count()], [1, 0]);
+        await a.page.keyboard.press("Escape"); await a.page.waitForTimeout(700);
+      }
+      await a.page.locator(".ax-line").first().click(); await a.btn("名前・作物・面積・地区を編集").click();
+      await a.page.getByLabel("圃場名(必須)").fill("途中"); await a.page.keyboard.press("Escape"); await a.page.waitForTimeout(700);
+      check("編集中の Esc は1つ前に戻る", await a.btn("圃場を削除").isVisible(), true);
+      check("slips2 画面のエラー", a.errors, []);
+      await a.close();
+    }, ...[[844, 390], [568, 320]].map(([width, height]) => async () => {
+      const a = await open({ width, height });
+      const seen = await a.page.evaluate(() => [...document.querySelectorAll(".axm-side button, .axm-main button")].map(b => { const r = b.getBoundingClientRect(), e = document.elementFromPoint(r.x + r.width / 2, r.bottom - 3); return !!e && b.contains(e); }));
+      check(width + " 横向きでも、送らずに押せる", seen, [true, true, true, true]);
+      if (process.env.UITEST_SHOTS) await a.page.screenshot({ path: path.join(process.env.UITEST_SHOTS, width + "-side.png") });
+      await twice(a, a.btn("圃場を囲む"), 150);
+      check(width + " 囲むの2回押しで角が増えない", [await corners(a), await a.page.locator(".axm.drawing").count()], [0, 1]);
+      check("slips3 画面のエラー", a.errors, []);
+      await a.close();
+    }), async () => {
+      const a = await openApp({ storage: dayStorage(FIELDS, { reported: 1 }) });
+      await a.tab("作業予定");
+      check("作業タブの薬剤の矢印は右向き", await a.page.locator(".ax-chemline .ax-go").evaluate(e => getComputedStyle(e).transform), "none");
+      await a.seg("作業圃場(地図)");
+      const label = a.page.locator(".field-label .fl-inner", { hasText: "見本1号田" }); await label.waitFor(); await a.page.waitForTimeout(600);
+      const b = await label.boundingBox(); await a.page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+      await a.btn(/散布済を取り消す/).click(); await a.page.waitForTimeout(650);
+      // 確認を出している間に、同じ端末の別の画面で取り消された
+      await a.page.evaluate(() => {
+        const oldValue = localStorage.getItem("tankmix:works"), w = JSON.parse(oldValue);
+        Object.assign(w[0], { done: false, reported: false, sprayedL: "" });
+        localStorage.setItem("tankmix:works", JSON.stringify(w));
+        window.dispatchEvent(new StorageEvent("storage", { key: "tankmix:works", oldValue, newValue: JSON.stringify(w) }));
+      });
+      await a.page.waitForTimeout(300);
+      await a.page.locator('dialog[role="alertdialog"][open]').getByRole("button", { name: "取り消す", exact: true }).click(); await a.page.waitForTimeout(400);
+      check("先に取り消されていたら、散布済に戻さない", (await a.read("tankmix:works"))[0].reported, false);
+      await a.close();
+    }].map(f => f()));
+  },
+
+  // Google マップ(代わりの部品で確かめる。実際の地図は実機で見る)
+  async gmap() {
+    const base = { ...SAMPLE, "tankmix:mapengine": "google" };
+    await Promise.all([async () => {
+      const a = await openApp({ storage: base });
+      await a.tab("圃場登録");
+      check("APIキーが無いとき", await a.page.getByText("APIキーの設定が必要です").isVisible(), true);
+      await a.btn("設定を開く").click();
+      check("設定へ移る", await a.page.locator(".axt [aria-current]").innerText(), "設定");
+      await a.close();
+    }, ...["new", "old"].map(ui => async () => {
+      const gmap = { on: false };
+      const a = await openApp({ gmap, storage: { ...base, "tankmix:gmapkey": "ui-key", "tankmix:gmapid": "ui-map", "tankmix:workui": ui } });
+      const isNew = ui === "new";
+      await a.tab("圃場登録");
+      await a.page.getByText("Google マップを読み込めませんでした").waitFor();
+      check(ui + " 失敗したとき", await a.page.getByText("無料地図をご利用ください").isVisible(), true);
+      gmap.on = true;
+      await a.btn(/再読み込み/).click();
+      await a.page.waitForFunction(() => window.__gm && window.__gm.map);
+      await a.page.waitForTimeout(300);
+      check(ui + " 読み込めたら案内が消える", await a.page.getByText("読み込めませんでした").count(), 0);
+      if (isNew) check("拡大・縮小のボタンを左上へ", await a.page.evaluate(() => window.__gm.map.o.zoomControlOptions.position), 5);
+      const was = await a.page.evaluate(() => [window.__gm.maps, !!window.__gm.map.o.mapId]);
+      await a.btn(/回転優先|地名優先/).click();
+      await a.page.waitForFunction(n => window.__gm.maps > n, was[0]);
+      check(ui + " 回転優先と地名優先が替わる", await a.page.evaluate(() => !!window.__gm.map.o.mapId), !was[1]);
+      await a.page.waitForTimeout(300);
+      await a.btn(/圃場を囲む/).click();
+      await a.page.waitForTimeout(500);
+      await a.page.evaluate(async () => { for (const [y, x] of [[32.702, 130.702], [32.702, 130.703], [32.703, 130.703]]) { window.__gm.map.click(y, x); await new Promise(r => setTimeout(r, 50)); } });
+      if (isNew) { check("囲む間は回転の切り替えを出さない", await a.page.locator(".axm-side button").count(), 3); }
+      await (isNew ? a.page.getByLabel("圃場名(必須)") : a.page.getByPlaceholder("圃場名 ※必須")).fill("見本G田");
+      await a.btn(/^この圃場を登録/).click();
+      const f = (await a.read("tankmix:fields")).find(x => x.name === "見本G田");
+      check(ui + " Google で登録", [f && f.polygon, f && f.areaA], [[[32.702, 130.702], [32.702, 130.703], [32.703, 130.703]], f && f.areaA > 40 ? f.areaA : "面積がおかしい"]);
+      await a.page.evaluate(() => [...window.__gm.shapes].find(s => s.o.map === window.__gm.map && s.o.clickable && s.h.click).fire("click"));
+      check(ui + " 圃場をタップして直す", await (isNew ? a.page.getByLabel("圃場名(必須)") : a.page.getByPlaceholder("圃場名 ※必須")).inputValue(), "見本1号田");
+      check(ui + " gmap 画面のエラー", a.errors, []);
+      await a.close();
+    })].map(f => f()));
+  },
+
+  // 圃場一覧。新旧で同じ操作をして、保存される内容が同じになること
+  async fields() {
+    const many = FIELDS.concat([["①", "甲地区", 10], ["甲3", "甲地区", 11], ["甲2", "甲地区", 12], ["見本1号田", "乙地区", 54.3]].map(([name, area, areaA], i) => ({ id: "ui-m" + i, name, area, areaA, crop: "" })));
+    const st = { ...SAMPLE, "tankmix:fields": JSON.stringify(many) };
+    const out = {};
+    await Promise.all([...["new", "old"].map(ui => async () => {
+      const isNew = ui === "new";
+      const a = await openApp({ storage: { ...st, "tankmix:workui": ui } });
+      await a.tab("圃場登録");
+      await (isNew ? a.seg("圃場一覧") : a.btn("圃場一覧").click());
+      const log = [];
+      const keep = async n => log.push([n, (await a.read("tankmix:fields")).map(({ updatedAt, ...f }) => f), await a.read("tankmix:excluded")]);
+      const ask = a.page.locator('dialog[role="alertdialog"][open]');
+      const yes = async (name, no) => { if (!isNew) return; await ask.waitFor(); if (no) { await a.page.waitForTimeout(400); await ask.getByRole("button", { name: "やめる" }).click(); await a.page.waitForTimeout(700); return no(); } await a.page.waitForTimeout(650); await ask.getByRole("button", { name, exact: true }).click(); await a.page.waitForTimeout(700); };
+      const main = a.page.locator("main");
+      const zone = z => isNew ? main.getByRole("button", { name: new RegExp("^" + z) }).click() : main.getByText(new RegExp("^[▸▾] " + z)).click();
+      const row = n => main.getByText(n, { exact: true }).locator("xpath=../..");
+      await zone("甲地区");
+      // 編集
+      if (isNew) {
+        await main.getByRole("button", { name: /^甲3/ }).click(); await a.page.waitForTimeout(650);
+        await a.btn("名前・作物・面積・地区を編集").click();
+        await a.page.getByLabel("面積(a)").fill("１５。５"); await a.page.getByLabel("作物(任意)").fill("麦");
+        await a.btn("保存").click();
+      } else {
+        await row("甲3").getByRole("button", { name: "編集" }).click();
+        await a.page.locator("[data-modal] input").nth(2).fill("15.5"); await a.page.locator("[data-modal] input").nth(1).fill("麦");
+        await a.page.locator("[data-modal]").getByRole("button", { name: /保存/ }).click();
+      }
+      await a.page.waitForTimeout(700);
+      await keep("編集");
+      // 連番
+      if (isNew) {
+        await a.btn("この地区をまとめて操作").click(); await a.page.waitForTimeout(650);
+        await a.btn("圃場名を連番で付け直す").click();
+        check("連番の見本", await a.page.locator(".ax-list.low li").allInnerTexts().then(x => x.map(t => t.replace(/\s+/g, ""))), ["①→甲1", "甲2→甲2", "甲3→甲3"]);
+        await a.page.getByLabel("名前の頭").fill("甲");
+        await a.btn("この内容で付け直す").click();
+        await yes("", async () => check("連番を「やめる」と変わらない", (await a.read("tankmix:fields")).map(f => f.name).includes("甲1"), false));
+        await a.btn("この内容で付け直す").click();
+      } else {
+        await main.getByText(/^▾ 甲地区/).getByRole("button", { name: "🔢 連番" }).click();
+        await a.page.getByPlaceholder("例:嘉島").fill("甲");
+        await a.btn("この内容で付け直す").click();
+      }
+      await yes("付け直す");
+      await keep("連番");
+      // 1件外す、選んで外す
+      if (isNew) {
+        await main.getByRole("button", { name: /^甲1/ }).click(); await a.page.waitForTimeout(650);
+        await a.btn("この端末の一覧から外す").click();
+        await yes("", async () => check("外すを「やめる」と変わらない", await a.read("tankmix:excluded"), null));
+        await a.btn("この端末の一覧から外す").click(); await yes("外す");
+        await a.btn("まとめて選ぶ").click();
+        await main.getByRole("checkbox").first().check();
+        await a.btn("選んだ1圃場をこの端末から外す").click(); await yes("外す");
+      } else {
+        for (let i = 0; i < 2; i++) { await main.getByRole("checkbox").first().check(); await a.btn("この端末の一覧から外す").click(); }
+      }
+      await keep("外す");
+      // 削除
+      if (isNew) {
+        await main.getByRole("button", { name: /^甲/ }).nth(1).click(); await a.page.waitForTimeout(650); // 0番目は地区の見出し
+        await a.btn("圃場を削除").click();
+        await yes("", async () => check("削除を「やめる」と変わらない", (await a.read("tankmix:fields")).length, 7));
+        await a.btn("圃場を削除").click(); await yes("削除する");
+      } else await row("甲3(麦)").getByRole("button", { name: "削除" }).click();
+      await keep("削除");
+      // 地区ごと外す。隠すのは保存しない
+      await zone("見本地区");
+      if (isNew) {
+        await a.btn("この地区をまとめて操作").click(); await a.page.waitForTimeout(650); await a.btn("地区をまとめて地図から隠す").click(); await a.page.waitForTimeout(700);
+        check("隠した印", await main.getByText("地図で非表示").count(), 3);
+        await a.btn("この地区をまとめて操作").click(); await a.page.waitForTimeout(650); await a.btn("地区をこの端末から外す").click(); await yes("外す");
+      } else await main.getByText(/^▾ 見本地区/).getByRole("button", { name: "🚫" }).click();
+      await keep("地区を外す");
+      out[ui] = log;
+      check(ui + " fields 画面のエラー", a.errors, []);
+      await a.close();
+    }), async () => {
+      // 確認を待つ間に、別の端末の圃場が届いても消えない
+      const a = await openApp({ storage: st });
+      await a.tab("圃場登録"); await a.seg("圃場一覧");
+      await a.btn(/^二重に登録されている疑い/).click();
+      check("二重登録の材料", [await a.page.getByText("名前が同じ(2件)").isVisible(), await a.page.getByText(/作業 0件/).count() >= 2], [true, true]);
+      await a.page.getByLabel("圃場名・作物・地区で探す").fill("甲2");
+      check("探すと開いて出る", await a.page.locator(".ax-line").count(), 1);
+      await a.page.getByLabel("圃場名・作物・地区で探す").fill("");
+      await a.btn(/^見本地区/).click();
+      await a.page.locator(".ax-line", { hasText: "見本2号田" }).click();
+      await a.page.waitForTimeout(650);
+      await a.btn("地図で見る").click();
+      await a.page.locator(".leaflet-container:visible").waitFor();
+      await a.page.waitForTimeout(700);
+      const box = await a.page.locator("[data-map-box]:visible").boundingBox();
+      await a.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+      check("地図で見ると、その圃場が真ん中に来る", await a.page.getByLabel("圃場名(必須)").inputValue(), "見本2号田");
+      check("fields2 画面のエラー", a.errors, []);
+      await a.close();
+    }, ...[320, 390, 1024].map(width => async () => {
+      const a = await openApp({ storage: st, width, touch: width < 1000 });
+      const shot = n => process.env.UITEST_SHOTS && a.page.screenshot({ path: path.join(process.env.UITEST_SHOTS, width + "-list-" + n + ".png") });
+      await a.tab("圃場登録"); await a.seg("圃場一覧");
+      await a.btn(/^甲地区/).click(); await a.btn(/^二重に/).click();
+      check(width + " 一覧", await audit(a.page, "main"), []); await shot("top");
+      await a.page.locator(".ax-line").first().click(); await a.page.waitForTimeout(500);
+      check(width + " 圃場の操作", await audit(a.page), []); await shot("row");
+      await a.btn("名前・作物・面積・地区を編集").click(); await a.page.waitForTimeout(300);
+      check(width + " 編集", await audit(a.page), []); await shot("edit");
+      await a.btn("やめる").click(); await a.page.waitForTimeout(700); await a.page.keyboard.press("Escape"); await a.page.waitForTimeout(700);
+      await a.btn("この地区をまとめて操作").click(); await a.page.waitForTimeout(650); await a.page.waitForTimeout(500);
+      check(width + " 地区", await audit(a.page), []);
+      await a.btn("圃場名を連番で付け直す").click(); await a.page.waitForTimeout(700);
+      check(width + " 連番", await a.page.evaluate(() => { const d = [...document.querySelectorAll("dialog[open]")].pop(); return d.querySelectorAll("button").length > 0 && d.scrollWidth <= d.clientWidth + 1; }), true); await shot("num");
+      await a.close();
+    })].map(f => f()));
+    for (const [i, x] of (out.new || []).entries()) check("新旧で保存内容が同じ: " + x[0], x, out.old[i]);
+  },
+
+  // 引き継ぎと、進捗地図からの取り消し・外す
+  async carry() {
+    const y = new Date(Date.now() - 864e5), day = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(y);
+    const base = dayStorage(FIELDS, { reported: 1 });
+    const works = JSON.parse(base["tankmix:works"]);
+    const prev = { ...works[1], id: "ui-p1", workDate: day };
+    const a = await openApp({ storage: { ...base, "tankmix:works": JSON.stringify([works[0], prev]) } });
+    const ask = a.page.locator('dialog[role="alertdialog"][open]');
+    const answer = async name => { await ask.waitFor(); await a.page.waitForTimeout(650); await ask.getByRole("button", { name, exact: true }).click(); await a.page.waitForTimeout(700); };
+    await a.tab("作業予定");
+    await a.btn(/^本日の作業圃場登録/).click();
+    const open = async () => { const b = a.btn(/やり残し 1圃場を引き継ぐ/); if (!await b.isVisible().catch(() => false)) await a.page.locator("#prep-fields").click(); await b.click(); };
+    await open();
+    check("引き継ぐ前に圃場名と注意が出る", await ask.innerText().then(t => [t.includes("見本2号田"), t.includes("薬剤は入りません")]), [true, true]);
+    await answer("やめる");
+    check("引き継ぎを「やめる」と変わらない", (await a.read("tankmix:works")).length, 2);
+    await open(); await answer("引き継ぐ");
+    check("引き継ぐ", (await a.read("tankmix:works")).map(w => [w.workDate === TODAY, w.fieldId, w.chems.length]), [[true, "ui-f1", 1], [false, "ui-f2", 0], [true, "ui-f2", 0]]);
+    await a.seg("作業圃場(地図)");
+    const label = a.page.locator(".field-label .fl-inner", { hasText: "見本1号田" });
+    const tapField = async () => { await label.waitFor(); await a.page.waitForTimeout(600); const b = await label.boundingBox(); await a.page.mouse.click(b.x + b.width / 2, b.y + b.height / 2); };
+    await tapField();
+    await a.btn(/散布済を取り消す/).click();
+    check("取り消す前に散布量を出す", (await ask.innerText()).includes("4.3 L"), true);
+    await answer("やめる");
+    check("取り消しを「やめる」と残る", (await a.read("tankmix:works"))[0].sprayedL, 4.3);
+    await a.btn(/散布済を取り消す/).click(); await answer("取り消す");
+    check("散布済を取り消す", (await a.read("tankmix:works"))[0].reported, false);
+    await tapField();
+    await a.btn(/本日の作業から外す/).click(); await answer("外す");
+    check("この日の作業から外す", (await a.read("tankmix:works")).map(w => w.id).includes("ui-d0"), false);
+    check("carry 画面のエラー", a.errors, []);
     await a.close();
   },
 
@@ -1105,6 +1549,7 @@ const TESTS = {
     const v964 = appCopy("937cd16"); // v9.64
     const v965 = appCopy("540c527"); // v9.65
     const v966 = appCopy("ee54fb3"); // v9.66
+    const v967 = appCopy("a6bc0f7"); // v9.67
     const old = appCopy(OLD), cur = appCopy(), next = appCopy();
     for (const f of ["app.js", "sw.js", "index.html", "worktab.css"]) {
       const p = path.join(next, f);
@@ -1118,7 +1563,9 @@ const TESTS = {
       run("v9.63 から、更新が完了", v963, cur, {}, now),
       run("v9.63 から、途中で切れた", v963, cur, { blocked: ["astryx.css"] }, "v9.63"),
       run("v9.66 から、更新が完了", v966, cur, {}, now),
+      run("v9.67 から、更新が完了", v967, cur, {}, now),
       run("v9.66 から、途中で切れた", v966, cur, { blocked: ["app.js"] }, "v9.66"),
+      run("v9.67 から、途中で切れた", v967, cur, { blocked: ["app.js"] }, "v9.67"),
       run("v9.65 から、更新が完了", v965, cur, {}, now),
       run("v9.65 から、途中で切れた", v965, cur, { blocked: ["app.js"] }, "v9.65"),
       run("v9.64 から、更新が完了", v964, cur, {}, now),

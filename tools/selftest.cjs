@@ -1768,14 +1768,14 @@ eq("薬剤検索 空文字は呼び出し側で弾く前提", t.searchChemDb(db,
 // ── 引き継ぎが画面まで届いているか(ソースの形) ────────
 {
   eq("引き継ぎの入口がある", src.includes("carryOverWorks"), true);
-  eq("押す前に確認する", /carryOverWorks = \(\) => \{[\s\S]{0,900}confirm\(/.test(src), true);
+  eq("押す前に確認する", /carryOverWorks = o => \{[\s\S]{0,900}confirm\(/.test(src), true);
   eq("確認に件数と圃場名を出す",
-    /confirm\("直近"[\s\S]{0,300}ids\.length[\s\S]{0,200}head \+ rest/.test(src), true);
+    /const text = "直近"[\s\S]{0,300}ids\.length[\s\S]{0,200}head \+ rest[\s\S]{0,400}o\.ask\(ids, text\)[\s\S]{0,40}confirm\(text\)/.test(src), true);
   eq("圃場だけ入れる(薬剤は持ってこない)",
-    /carryOverWorks = \(\) => \{[\s\S]{0,1400}addWorks\(ids\);/.test(src), true);
+    /carryOverWorks = o => \{[\s\S]{0,1400}addWorks\(ids\);/.test(src), true);
   // 引き継ぎの関数の中だけを見る(すぐ下の removeWork は墓標を積むので)
   eq("前の日の記録は消さない(墓標を積んでいない)", (() => {
-    const a = src.indexOf("const carryOverWorks = () => {");
+    const a = src.indexOf("const carryOverWorks = o => {");
     const b = src.indexOf("addWorks(ids);", a);
     return a > 0 && b > a && src.slice(a, b).indexOf("addTomb") < 0;
   })(), true);
