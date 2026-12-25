@@ -1,5 +1,6 @@
-/* 作業タブの新しい画面(v9.64)の配置。部品そのものの見た目は astryx.css。
-   すべて .ax / .ax-sheet の中だけに効かせ、ほかのタブには影響させない。
+/* 版の印(sw.js が、古いファイルの混ざりを見つけるのに使う): v9.65 */
+/* 新しい画面(v9.64〜)の配置。部品そのものの見た目は astryx.css。
+   すべて ax で始まる名前の中だけに効かせ、以前の画面には影響させない。
    決まり: 押せる部分は48px以上(主なボタン56px)、入力欄の文字16px以上、補足13px以上 */
 .ax { display: flex; flex-direction: column; gap: 12px; padding-bottom: 16px; overflow-anchor: none; font-size: 16px; line-height: 1.5; color: #1C2B21; }
 .ax h2 { font-size: 17px; font-weight: 700; margin: 0; line-height: 1.4; }
@@ -11,6 +12,9 @@
 
 /* index.html の「* { margin: 0 }」が、確認画面を中央に置く余白まで消すので戻す */
 .ax dialog[role="alertdialog"] { margin: auto; }
+/* 同じく、下から出る画面が画面の下へはみ出すぶんの余白も戻す。
+   消えたままだと、指で操作する端末で画面の4割が空白になる */
+.astryx-bottom-sheet { margin-bottom: calc(-1 * var(--_sheet-reserve, 48px)); }
 
 /* 案内が無いときに、空の枠のぶんのすき間を空けない */
 .ax > [role="status"]:empty { margin-top: -12px; }
@@ -103,3 +107,65 @@
 .ax-total b { font-size: 30px; }
 .ax-pick { display: block; width: 100%; min-height: 56px; text-align: left; border: 0; border-top: 1px solid #D3DCCB; background: none; padding: 10px 4px; font: inherit; color: inherit; cursor: pointer; }
 .ax-pick b, .ax-pick span { display: block; }
+
+/* 画面上部 */
+.axh { display: flex; align-items: center; gap: 8px; min-height: 56px; padding: 4px 16px; background: #fff; border-bottom: 1px solid #D3DCCB; font-size: 16px; color: #1C2B21; }
+.axh h1 { margin: 0 auto 0 0; font-size: 18px; font-weight: 800; white-space: nowrap; }
+.axh-st { display: flex; align-items: center; gap: 6px; min-width: 48px; min-height: 48px; padding: 0 4px; border: 0; background: none; font: inherit; font-size: 15px; font-weight: 700; color: #1B5231; cursor: pointer; white-space: nowrap; }
+.axh-st i { width: 10px; height: 10px; border-radius: 50%; background: currentColor; }
+.axh-st.bad { color: #A3281A; }
+.axh-send { min-height: 48px; padding: 0 12px; border: 0; border-radius: 8px; background: #24693F; color: #fff; font: inherit; font-size: 15px; font-weight: 700; white-space: nowrap; cursor: pointer; }
+.axh-send:disabled { background: #5F6E64; }
+@media (max-width: 379px) { .axh h1 span { display: none; } }
+/* 題名が入らない組み合わせ(実績送信と「チーム未設定」)では、題名のほうを縮める */
+@media (max-width: 429px) { .axh:has(.axh-send) { padding-inline: 12px; } .axh:has(.axh-send) h1 span { display: none; } }
+.ax-kv { display: grid; grid-template-columns: auto 1fr; gap: 10px 16px; margin: 0; }
+.ax-kv dt { color: #4A5A50; }
+.ax-kv dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
+
+/* 知らせは上部のボタンに重ねず、その下に出す */
+.axh ~ .app-toast { top: 66px !important; }
+
+/* 下のタブ。重なり順は以前のタブと同じ(地図より上、知らせより下) */
+.axt { position: relative; z-index: 850; display: flex; justify-content: center; background: #fff; border-top: 1px solid #D3DCCB; padding-bottom: env(safe-area-inset-bottom); }
+.axt button { flex: 1 1 0; max-width: 180px; min-width: 0; min-height: 60px; padding: 6px 0 4px; border: 0; border-top: 3px solid transparent; background: none; color: #4A5A50; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font: inherit; font-size: 13px; font-weight: 600; white-space: nowrap; cursor: pointer; }
+.axt button[aria-current] { color: #1B5231; border-top-color: #24693F; background: #EDF5EE; font-weight: 800; }
+
+/* 希釈計算・登録薬剤 */
+.ax h3 { margin: 0 0 4px; font-size: 16px; font-weight: 700; }
+.ax-pad { padding: 16px; }
+.ax-row.end > :not(:first-child) { flex: none; }
+/* index.html の「main button { min-width: 0 }」より優先させるため .ax を重ねる */
+.ax .ax-text { align-self: flex-start; min-width: 48px; min-height: 48px; padding: 0; border: 0; background: none; color: #24693F; font: inherit; font-weight: 700; text-align: left; text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
+.ax .ax-text.end { margin-left: auto; text-align: right; }
+.ax-now { margin-left: auto; font-size: 18px; font-weight: 800; }
+.ax .ax-now + .ax-text.end { margin-left: 0; }
+.ax-now small { font-size: 14px; font-weight: 600; }
+.ax-dot::before { content: ""; display: inline-block; width: 12px; height: 12px; margin-right: 8px; border-radius: 3px; background: var(--c); }
+.ax-same, .ax-note { border-radius: 8px; padding: 12px; font-size: 15px; overflow-wrap: anywhere; }
+.ax-same { background: #EDF5EE; }
+.ax-note { background: #FBF3DF; }
+.ax-use { min-height: 56px; padding: 10px 14px; border: 1px solid #24693F; border-radius: 8px; background: #EDF5EE; color: #1B5231; font: inherit; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.ax-use b, .ax-use span { display: block; }
+.ax-use span { font-size: 14px; }
+.ax-res { border-block: 2px solid #24693F; }
+.ax-resrow { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-top: 1px solid #D3DCCB; font-weight: 700; }
+.ax-resrow:first-child { border-top: 0; }
+.ax-resrow > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.ax-resrow > :last-child { flex: none; text-align: right; }
+.ax-resrow b { font-size: 32px; line-height: 1.1; }
+.ax-resrow.water > :first-child { font-size: 20px; }
+.ax-resrow.water b { font-size: 44px; }
+.ax-resrow small { display: block; font-size: 14px; font-weight: 500; color: #4A5A50; }
+.ax-all { padding: 8px 0; border-top: 1px solid #D3DCCB; text-align: right; }
+.ax-ol { list-style: none; counter-reset: n; margin: 0; padding: 0; }
+.ax-ol li { counter-increment: n; display: flex; gap: 10px; align-items: baseline; padding: 8px 0; }
+.ax-ol li::before { content: counter(n); flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; background: #E3E9DE; font-weight: 700; font-size: 15px; }
+.ax-ol li > span { min-width: 0; overflow-wrap: anywhere; }
+.ax-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 60px; padding: 8px 0; border: 0; border-top: 1px solid #E6ECE2; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.ax-line > :first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ax-line b, .ax-line .ax-sub { display: block; }
+.ax-list.all { max-height: none; }
+.ax-checks { display: flex; flex-wrap: wrap; column-gap: 20px; }
+.ax-check { display: flex; align-items: center; gap: 8px; min-height: 48px; }
+.ax-check input { flex: none; width: 26px; height: 26px; accent-color: #24693F; }

@@ -90,6 +90,7 @@ eq("知らない値は既定にする", t.workUiOf("x", true), "new");
 
 // ── 数字の入力の整え方(v9.64) ──────────────────────────
 eq("句点は小数点、桁区切りは除く", ["0。8", "０。８", "1,000"].map(t.normalizeNumText), ["0.8", "0.8", "1000"]);
+eq("数字の間に別の文字がある貼り付けは空にする", ["500〜1000", "1e3", "1/1000", "1、5", "8倍", "10 000"].map(t.normalizeNumText), ["", "", "", "", "8", "10000"]);
 eq("欄を離れたときの整え方", ["1000.", "08", ".5", ".", "", "1.50", "0.8"].map(t.tidyNumText), ["1000", "8", "0.5", "", "", "1.5", "0.8"]);
 eq("数字の整え方", ["０．８", "1.5.2", "8 L", "", null, "-3", ".5", 16].map(t.normalizeNumText), ["0.8", "1.52", "8", "", "", "3", ".5", "16"]);
 
@@ -2067,6 +2068,7 @@ eq("版数 app.js と sw.js が一致", swVer, t.APP_VERSION);
   const used = [...html.matchAll(/<script src="([^"]+)"|<link rel="stylesheet" href="([^"]+)"/g)].map(m => m[1] || m[2])
     .filter(f => !/react(-dom)?\.production/.test(f));
   // sw.js は取り込むときにこの印を見て、古い index.html が混ざっていないかを確かめる
+  eq("worktab.css の版の印が同じ", fs.readFileSync(path.join(__dirname, "../worktab.css"), "utf8").split("\n")[0].endsWith(" " + t.APP_VERSION + " */"), true);
   eq("index.html の版の印が同じ", (html.match(/<meta name="app-version" content="([^"]+)"/) || [])[1], t.APP_VERSION);
   eq("index.html が読むファイルを拾えている", used.length >= 4, true);
   eq("index.html が読むファイルは全部控える", used.filter(f => !core.includes(f)), []);
@@ -3171,6 +3173,14 @@ sbAsync().then(finish, e => { fails.push("SB送受 例外 " + (e && e.stack || e
   eq("調合電卓の結果に種類を出さない", calcSrc.includes("useLabel(c.use)"), false);
   // 作業タブ②と登録薬剤の種類は残す
   eq("作業タブ②の種類の選択欄は残す", src.includes('p.updateDayChem(c.id, "use"'), true);
+}
+
+// ── v9.65: 新しい画面の電卓でも、種類と剤型は選ばせない。注意と出典は必ず出す ──────────
+{
+  const ax = src.slice(src.indexOf("function AxCalc("), src.indexOf("const AxChemFields"));
+  eq("新しい電卓に種類・剤型の選択欄が無い", ax.length > 1000 && !ax.includes("AxSelect") && !ax.includes("useLabel("), true);
+  eq("新しい電卓にラベル優先の注意がある", ax.includes("必ず各薬剤のラベル・メーカーの指示を優先してください。"), true);
+  eq("検索の出典は新旧で同じ文", (src.match(/CHEM_SOURCE_NOTE/g) || []).length, 3);
 }
 
 // ── v9.61: 調合電卓では剤型も選ばせず、登録薬剤か名前から決める ──────────

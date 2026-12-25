@@ -4,7 +4,7 @@
 <rect width="1587" height="92" fill="#2F6B45"/>
 <text x="40" y="45" font-size="28" fill="#ffffff" text-anchor="start" font-weight="700">薬液調合ノート（農薬散布防除記録）</text>
 <text x="40" y="75" font-size="17" fill="#ffffff" text-anchor="start">オフライン対応PWA ─ アプリの仕組み</text>
-<text x="1547" y="45" font-size="24" fill="#ffffff" text-anchor="end" font-weight="700">v9.64</text>
+<text x="1547" y="45" font-size="24" fill="#ffffff" text-anchor="end" font-weight="700">v9.65</text>
 <text x="1547" y="75" font-size="15" fill="#ffffff" text-anchor="end">2026-12 時点</text>
 <text x="40" y="135" font-size="20" fill="#2F6B45" text-anchor="start" font-weight="700">① 画面は5つのタブ ─ 入力と計算は端末の中で動きます（圏外でも使えます）</text>
 <rect x="40" y="155" width="291" height="150" rx="10" fill="#F4F8F3" stroke="#2F6B45" stroke-width="2"/>
