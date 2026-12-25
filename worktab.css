@@ -11,6 +11,9 @@
 
 /* index.html の「* { margin: 0 }」が、確認画面を中央に置く余白まで消すので戻す */
 .ax dialog[role="alertdialog"] { margin: auto; }
+/* 同じく、下から出る画面が画面の下へはみ出すぶんの余白も戻す。
+   消えたままだと、指で操作する端末で画面の4割が空白になる */
+.astryx-bottom-sheet { margin-bottom: calc(-1 * var(--_sheet-reserve, 48px)); }
 
 /* 案内が無いときに、空の枠のぶんのすき間を空けない */
 .ax > [role="status"]:empty { margin-top: -12px; }

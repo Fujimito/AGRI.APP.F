@@ -78,11 +78,11 @@ async function serve(dir) {
 }
 
 let browser;
-async function openApp({ width = 390, storage = SAMPLE, dir = ROOT, sw = false } = {}) {
+async function openApp({ width = 390, storage = SAMPLE, dir = ROOT, sw = false, touch = false } = {}) {
   const server = await serve(dir);
   const ctx = await browser.newContext({
     viewport: { width, height: 844 }, locale: "ja-JP", timezoneId: "Asia/Tokyo",
-    serviceWorkers: sw ? "allow" : "block"
+    serviceWorkers: sw ? "allow" : "block", hasTouch: touch, isMobile: touch
   });
   const page = await ctx.newPage();
   page.setDefaultTimeout(8000);
@@ -193,6 +193,36 @@ const TESTS = {
     check("印刷: 記録者ごとの実績が出る", await a.page.locator("#print-area table").getByText("4.3 L").isVisible(), true);
     check("印刷: ボタンと入力欄が出ない", await a.page.locator("button:visible, input:visible, select:visible").count(), 0);
     check("parity 画面のエラー", a.errors, []);
+    await a.close();
+  },
+
+  // 下から出る画面。指で操作する端末では部品が画面の下へ大きくはみ出させるので、
+  // その余白が消えると画面の4割が空白になる(v9.64 の不具合。マウスでは気づけない)
+  async sheet() {
+    const a = await openApp({ touch: true, storage: dayStorage(FIELDS, { reported: 0 }) });
+    const gap = async () => {
+      await a.page.waitForTimeout(900);
+      return a.page.evaluate(() => Math.round(innerHeight - document.querySelector("dialog[open] .ax-sheet").lastElementChild.getBoundingClientRect().bottom));
+    };
+    await a.tab("作業予定");
+    if (await a.page.locator("#prep-chems").count() === 0) await a.btn(/^本日の作業圃場登録/).click();
+    if (await a.page.locator("#prep-chems").getAttribute("aria-expanded") !== "true") await a.page.locator("#prep-chems").click();
+    await a.btn("登録薬剤から").click();
+    const g1 = await gap();
+    check("登録薬剤の下に空白が出ない(" + g1 + "px)", g1 >= 0 && g1 <= 60, true);
+    await a.page.locator("dialog[open] .ax-pick").first().click();
+    await a.page.getByText("作業圃場(地図)", { exact: true }).click();
+    const label = a.page.locator(".field-label .fl-inner", { hasText: "見本1号田" });
+    await label.waitFor();
+    await a.page.waitForTimeout(500);
+    const b = await label.boundingBox();
+    await a.page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+    await a.btn("散布済にする").click();
+    const report = a.btn(/実績(入力|を直す)/);
+    if (!await report.isVisible()) await a.page.mouse.click(b.x + b.width / 2, b.y + b.height / 2);
+    await report.click();
+    const g2 = await gap();
+    check("実績入力の下に空白が出ない(" + g2 + "px)", g2 >= 0 && g2 <= 60, true);
     await a.close();
   },
 
