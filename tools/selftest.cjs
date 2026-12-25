@@ -3173,6 +3173,14 @@ sbAsync().then(finish, e => { fails.push("SB送受 例外 " + (e && e.stack || e
   eq("作業タブ②の種類の選択欄は残す", src.includes('p.updateDayChem(c.id, "use"'), true);
 }
 
+// ── v9.65: 新しい画面の電卓でも、種類と剤型は選ばせない。注意と出典は必ず出す ──────────
+{
+  const ax = src.slice(src.indexOf("function AxCalc("), src.indexOf("const AxChemFields"));
+  eq("新しい電卓に種類・剤型の選択欄が無い", ax.length > 1000 && !ax.includes("AxSelect") && !ax.includes("useLabel("), true);
+  eq("新しい電卓にラベル優先の注意がある", ax.includes("必ず各薬剤のラベル・メーカーの指示を優先してください。"), true);
+  eq("検索の出典は新旧で同じ文", (src.match(/CHEM_SOURCE_NOTE/g) || []).length, 3);
+}
+
 // ── v9.61: 調合電卓では剤型も選ばせず、登録薬剤か名前から決める ──────────
 {
   const cs = src.indexOf("function CalcTab(p)"), ce = src.indexOf("function WorkTab(p)");

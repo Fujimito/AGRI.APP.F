@@ -38,7 +38,7 @@ flowchart TD
 | `index.html` / `app.js` | アプリ本体(`app.js` はコンパイル済み) |
 | `sw.js` / `manifest.json` | オフライン動作、ホーム画面への追加 |
 | `astryx.bundle.js` / `leaflet.js` / `leaflet.css` / `images/` | 同梱ライブラリ(React と Astryx は `astryx.bundle.js` に入っている) |
-| `astryx.css` / `worktab.css` | 作業タブの見た目(部品 / 配置。`worktab.css` は直接書き換えてよい) |
+| `astryx.css` / `worktab.css` | 新しい画面の見た目(部品 / 配置。`worktab.css` は直接書き換えてよい) |
 | `tools/astryx/` | `astryx.bundle.js` と `astryx.css` を作る手順。部品や版を変えるときだけ使う |
 | `icon-*.png` / `apple-touch-icon.png` | アイコン |
 | `Code.gs` | Supabase の記録をスプレッドシートに写すスクリプト |

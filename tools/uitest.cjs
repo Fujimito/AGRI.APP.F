@@ -700,6 +700,7 @@ const TESTS = {
       return mixed;
     };
     const v963 = appCopy("700261e"); // v9.63
+    const v964 = appCopy("937cd16"); // v9.64
     const old = appCopy(OLD), cur = appCopy(), next = appCopy();
     for (const f of ["app.js", "sw.js", "index.html"]) {
       const p = path.join(next, f);
@@ -712,6 +713,8 @@ const TESTS = {
       run("次の版へ、途中で切れた", cur, next, { blocked: ["leaflet.js"] }, now),
       run("v9.63 から、更新が完了", v963, cur, {}, now),
       run("v9.63 から、途中で切れた", v963, cur, { blocked: ["astryx.css"] }, "v9.63"),
+      run("v9.64 から、更新が完了", v964, cur, {}, now),
+      run("v9.64 から、途中で切れた", v964, cur, { blocked: ["worktab.css"] }, "v9.64"),
       run("次の版へ、更新が完了", cur, next, {}, "v9.999"),
       // 公開直後に古いファイルが混ざって届いた場合。取り込まずに待ち、そろったら更新する
       ...["index.html", "app.js"].flatMap(f => [
