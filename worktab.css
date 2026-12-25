@@ -1,4 +1,4 @@
-/* 版の印(sw.js が、古いファイルの混ざりを見つけるのに使う): v9.67 */
+/* 版の印(sw.js が、古いファイルの混ざりを見つけるのに使う): v9.68 */
 /* 新しい画面(v9.64〜)の配置。部品そのものの見た目は astryx.css。
    すべて ax で始まる名前の中だけに効かせ、以前の画面には影響させない。
    決まり: 押せる部分は48px以上(主なボタン56px)、入力欄の文字16px以上、補足13px以上 */
@@ -211,3 +211,34 @@
 .ax-center { text-align: center; }
 .ax-head > span:first-child { min-width: 0; overflow-wrap: anywhere; }
 .ax-head > .ax-chev { flex: none; }
+
+/* 圃場登録・圃場一覧(v9.68) */
+.ax.ax-maptop { padding-bottom: 12px; }
+.axm { position: relative; }
+.axm.full { background: #fff !important; }
+.axm-side { position: absolute; right: 10px; top: 10px; z-index: 2; display: flex; flex-direction: column; gap: 8px; }
+.axm.full .axm-side { top: calc(10px + env(safe-area-inset-top)); right: calc(10px + env(safe-area-inset-right)); }
+.axm .axm-side button { width: 62px; min-height: 52px; padding: 2px 0; border: 1px solid #7D8C80; border-radius: 8px; background: #fff; color: #1C2B21; font: inherit; font-size: 13px; font-weight: 700; line-height: 1.2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 1px; cursor: pointer; }
+.axm .axm-side button[aria-pressed="true"] { background: #24693F; color: #fff; }
+/* 地図の出典の表示を隠さないよう、下を空ける */
+.axm-main { position: absolute; left: 12px; right: 12px; bottom: 24px; z-index: 2; }
+.axm.full .axm-main { bottom: calc(28px + env(safe-area-inset-bottom)); }
+.axm-main .ax { padding: 0; gap: 8px; max-width: 480px; margin: 0 auto; }
+.axm-hint { align-self: center; padding: 4px 12px; border-radius: 8px; background: rgba(28, 43, 33, 0.85); color: #fff; font-size: 14px; }
+.axm-draw { position: relative; flex: none; z-index: 2; background: #fff; border-top: 1px solid #D3DCCB; }
+.axm-draw .ax { gap: 8px; padding: 6px 16px 12px; max-width: 640px; margin: 0 auto; }
+.axm-form { padding-top: 12px; }
+.ax-cross { padding: 12px; border-radius: 8px; background: #FBE9E4; color: #8A2F1C; font-size: 15px; font-weight: 700; }
+.ax-cross .ax-use { width: 100%; margin-top: 8px; border-color: #8A2F1C; background: #fff; color: #8A2F1C; text-align: center; }
+/* 全画面では地図の大きさを変えないよう、知らせを地図の上に重ねる(動かしている途中に出入りするため) */
+.axm-draw .ax-cross { position: absolute; left: 12px; right: 12px; bottom: calc(100% + 28px); }
+.ax-list.low { max-height: 180px; }
+.ax-line.pick > input { flex: none; width: 26px; height: 26px; accent-color: #24693F; }
+.ax-go { flex: none; transform: rotate(-90deg); color: #4A5A50; }
+/* スマホを横にしたとき。操作を右側に置いて、地図の高さを残す */
+@media (max-height: 520px) and (orientation: landscape) {
+  .axm.full.drawing { flex-direction: row !important; }
+  .axm-draw { width: 320px; overflow-y: auto; border-top: 0; border-left: 1px solid #D3DCCB; padding-right: env(safe-area-inset-right); }
+  .axm.full.drawing .axm-side { right: calc(330px + env(safe-area-inset-right)); }
+  .axm-draw .ax-cross { position: static; }
+}
