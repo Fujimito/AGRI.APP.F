@@ -640,6 +640,141 @@ const TESTS = {
     await b.close();
   },
 
+  // 防除記録。新旧で数字が同じになること、全件の書き出しと印刷、別のチーム
+  async records() {
+    // 3圃場 × 薬剤2つを、今年の3月1日から1日7件ずつ。見本1号田だけ見本剤A が上限(3回)に届く
+    const year = TODAY.slice(0, 4);
+    const day = i => new Date(Date.UTC(+year - (TODAY < year + "-03-01" ? 1 : 0), 2, 1 + i)).toISOString().slice(0, 10);
+    const works = n => Array.from({ length: n }, (_, i) => {
+      const f = FIELDS[i % 3];
+      return { id: "ui-r" + i, workDate: day(Math.floor(i / 7)), reportDate: day(Math.floor(i / 7)), fieldId: f.id, snapshot: { name: f.name, crop: f.crop, areaA: f.areaA },
+        chems: [{ ...CHEMS[i % 2], ratio: "8", ml: 542 }], sprayedL: 4.3, totalL: 4.3, waterMl: 3762, done: true, reported: true, reportMemo: i === 0 ? "見本の備考" : "", by: "見本", synced: true, reportSynced: true };
+    });
+    const store = (n, more) => ({ ...SAMPLE, "tankmix:works": JSON.stringify(works(n)), "tankmix:recorder": "見本", "tankmix:seasonstart": day(0), "tankmix:teamcode": "見本チーム", ...more });
+    const open = async o => { const a = await openApp(o); await a.tab("防除記録"); return a; };
+    // 印刷と書き出しは、実際には出さずに中身を受け取る
+    const hook = a => a.page.evaluate(() => {
+      window.print = () => { window.printed = [...document.querySelectorAll(".print-only")].filter(x => !x.parentElement.closest(".print-only")).map(x => x.innerText || x.textContent).join("\n"); window.printedRows = document.querySelectorAll(".print-only .rec-table tbody tr").length; };
+      const make = URL.createObjectURL; URL.createObjectURL = b => { window.blob = b; return make(b); };
+    });
+
+    // 新旧で同じ数字(8件: 1号田3件、2号田3件、3号田2件)
+    const got = {};
+    await Promise.all(["new", "old"].map(async ui => {
+      const a = await open({ storage: store(8, { "tankmix:workui": ui }) });
+      const text = async () => (await a.page.locator("main").innerText()).replace(/\s+/g, "");
+      if (ui === "new") await a.btn(/薬剤ごとの使用量/).click();
+      const t1 = await text();
+      check(ui + " 合計", ["503.46a", "34.4L", "2.15L"].filter(x => !t1.includes(x)), []);
+      await hook(a);
+      await a.btn("CSV").click();
+      got[ui] = await a.page.evaluate(() => window.blob.text());
+      check(ui + " records 画面のエラー", a.errors, []);
+      await a.close();
+    }));
+    check("CSV は新旧で同じ", got.new, got.old);
+    check("CSV は8件", got.new.trim().split("\n").length, 9);
+
+    // 1,000件。もっと見る、圃場の履歴、印刷
+    const a = await open({ touch: true, storage: store(1000) });
+    const main = async () => (await a.page.locator("main").innerText()).replace(/\s+/g, "");
+    await hook(a);
+    check("はじめは100件", await a.page.locator(".ax-rec").count(), 100);
+    // 1日7件で、最後の日(6件)から数えて100件目は日付の途中になる
+    check("途中で切れた日も、その日の件数を出す", (await a.page.locator(".ax-day h3").last().innerText()).includes("7件"), true);
+    await a.btn(/もっと見る/).click();
+    check("もっと見る", await a.page.locator(".ax-rec").count(), 200);
+    check("ふだんは印刷用の表を描かない", await a.page.locator(".print-only .rec-table").count(), 0);
+    await a.btn("印刷").click();
+    check("印刷は全件と合計", await a.page.evaluate(() => [window.printedRows, window.printed.includes("防除記録"), window.printed.includes("散布回数")]), [1000, true, true]);
+    await a.page.emulateMedia({ media: "print" });
+    check("紙には新しい画面のボタンが出ない", [await a.page.locator(".ax:visible, .axh:visible, .axt:visible").count(), await a.page.locator(".print-only .rec-table").isVisible()], [0, true]);
+    await a.page.emulateMedia({ media: "screen" });
+    await a.btn(/^絞り込み/).click();
+    const t0 = Date.now();
+    await a.page.getByLabel("薬剤名で探す").fill("見本剤B");
+    await a.btn("500件を見る").click();
+    const ms = Date.now() - t0;
+    check("1,000件の絞り込みが2秒未満(" + ms + "ms)", ms < 2000, true);
+    check("閉じていても条件が見える", (await a.btn(/^絞り込み/).innerText()).includes("見本剤B"), true);
+    check("絞り込むと印刷用の表を片付ける", await a.page.locator(".print-only .rec-table").count(), 0);
+    await a.page.evaluate(() => window.dispatchEvent(new Event("beforeprint")));
+    check("ブラウザのメニューから印刷しても全件", await a.page.locator(".print-only .rec-table tbody tr").count(), 500);
+    await a.btn(/^絞り込み/).click();
+    await a.btn("条件を戻す").click();
+    await a.btn("1000件を見る").click();
+    check("records(1000件)画面のエラー", a.errors, []);
+    await a.close();
+
+    // 圃場の履歴と上限
+    const b = await open({ touch: true, storage: store(18) });
+    const texts = async () => (await b.page.locator("main").innerText()).replace(/\s+/g, "");
+    const name = b.btn("見本1号田の履歴を見る");
+    await name.scrollIntoViewIfNeeded();
+    const box = await name.boundingBox();
+    for (const wait of [200, 200]) { await b.page.mouse.click(box.x + 20, box.y + 20); await b.page.waitForTimeout(wait); }
+    check("素早く2回押しても履歴のまま", (await texts()).includes("見本1号田の散布履歴"), true);
+    check("先頭から出る", await b.page.locator("main").evaluate(el => el.scrollTop), 0);
+    check("上限に達した薬剤が赤", await b.page.locator(".ax-table tr.over td:first-child").allInnerTexts(), ["見本剤A", "見本剤B"]);
+    check("上限を並べる", (await texts()).includes("3回/上限3回"), true);
+    await b.page.waitForTimeout(700);
+    await b.btn("全圃場に戻す").click();
+    check("全圃場に戻る", await b.page.locator(".ax-rec").count(), 18);
+    await b.btn(/^絞り込み/).click();
+    await b.page.getByLabel("期間").selectOption("custom");
+    await b.page.getByLabel("開始日").fill(day(1));
+    await b.page.getByLabel("終了日").fill(day(1));
+    check("期間を指定", await b.page.locator(".ax-rec").count(), 7);
+    await b.btn("条件を戻す").click();
+
+    // 別のチーム。通信はせず、読み込みの結果だけを差し替える
+    await b.page.evaluate(w => {
+      window.reply = { error: "通信できませんでした" };
+      const real = window.RecordsTab;
+      window.RecordsTab = p => real({ ...p, loadTeamRecords: () => new Promise(ok => { window.finish = () => ok(window.reply); }) });
+      window.other = w;
+    }, works(2).map(w => ({ ...w, snapshot: { name: "よその田", crop: "麦", areaA: 10 } })));
+    await b.tab("作業予定");
+    await b.tab("防除記録");
+    await b.btn(/^絞り込み/).click();
+    await b.page.getByLabel(/^チーム/).selectOption("__new");
+    await b.page.getByRole("textbox", { name: "チームコード" }).fill("よそのチーム");
+    await b.page.getByRole("textbox", { name: "チームコード" }).press("Enter");
+    await b.btn(/^絞り込み/).click();
+    check("閉じていても読み込み中と分かる", (await texts()).includes("「よそのチーム」の記録を読み込み中です"), true);
+    await b.page.evaluate(() => window.finish());
+    await b.page.getByText("記録を読み込めませんでした").waitFor();
+    check("失敗の理由が出る", (await texts()).includes("通信できませんでした"), true);
+    await b.btn("再読み込み").click();
+    await b.page.evaluate(() => { window.reply = { works: window.other }; window.finish(); });
+    await b.page.getByText(/「よそのチーム」の記録 2件\(\d\d:\d\d 読み込み\)/).waitFor();
+    check("送ったときの圃場名で出す", (await texts()).includes("よその田"), true);
+    check("端末の記録は増えない", (await b.read("tankmix:works")).length, 18);
+    check("読んだチームを覚える", await b.read("tankmix:recordteams"), ["よそのチーム"]);
+    check("records 画面のエラー", b.errors, []);
+    check("records Supabase へ通信していない(記録)", (await b.read("tankmix:works")).every(w => w.synced), true);
+    await b.close();
+
+    // 幅と、押せる部分の大きさ
+    await Promise.all([320, 390, 1024].map(async width => {
+      const c = await open({ width, touch: width < 760, storage: store(200) });
+      const shot = n => process.env.UITEST_SHOTS && c.page.screenshot({ path: path.join(process.env.UITEST_SHOTS, width + "-" + n + ".png") });
+      check(width + "px 広い画面だけ表", [await c.page.locator(".ax .rec-table").count(), await c.page.locator(".ax-rec").count()], width < 760 ? [0, 100] : [1, 0]);
+      check(width + "px 防除記録", await audit(c.page), []);
+      await shot("rec");
+      await c.btn(/^絞り込み/).click();
+      await c.page.getByLabel("期間").selectOption("custom");
+      await c.page.getByLabel("圃場").selectOption({ label: "見本2号田" });
+      check(width + "px 絞り込みと履歴", await audit(c.page), []);
+      await shot("rec-filter");
+      await c.close();
+    }));
+
+    const e = await open({ storage: SAMPLE });
+    check("記録が無いとき", [(await e.page.locator("main").innerText()).includes("散布済の記録はまだありません"), await e.btn("CSV").isDisabled(), await e.btn("印刷").isDisabled()], [true, true, true]);
+    await e.close();
+  },
+
   // 5つのタブで主な操作を1回ずつ
   async tabs() {
     const a = await openApp();
@@ -654,8 +789,9 @@ const TESTS = {
     await a.page.getByText("見本地区", { exact: false }).locator("visible=true").first().click();
     await a.page.locator(":text(\"見本1号田\"):visible").first().waitFor();
     await a.tab("防除記録");
-    await a.btn("全期間").click();
-    check("防除記録が開く", await a.page.getByText("絞り込み").first().isVisible(), true);
+    await a.btn(/^絞り込み/).click();
+    await a.page.getByLabel("期間").selectOption("all");
+    check("防除記録が開く", await a.page.getByText("全期間").first().isVisible(), true);
     await a.tab("設定");
     await a.btn("表示単位").click();
     await a.page.getByLabel("面積の単位").selectOption("tan");
@@ -706,6 +842,7 @@ const TESTS = {
     };
     const v963 = appCopy("700261e"); // v9.63
     const v964 = appCopy("937cd16"); // v9.64
+    const v965 = appCopy("540c527"); // v9.65
     const old = appCopy(OLD), cur = appCopy(), next = appCopy();
     for (const f of ["app.js", "sw.js", "index.html", "worktab.css"]) {
       const p = path.join(next, f);
@@ -718,6 +855,8 @@ const TESTS = {
       run("次の版へ、途中で切れた", cur, next, { blocked: ["leaflet.js"] }, now),
       run("v9.63 から、更新が完了", v963, cur, {}, now),
       run("v9.63 から、途中で切れた", v963, cur, { blocked: ["astryx.css"] }, "v9.63"),
+      run("v9.65 から、更新が完了", v965, cur, {}, now),
+      run("v9.65 から、途中で切れた", v965, cur, { blocked: ["app.js"] }, "v9.65"),
       run("v9.64 から、更新が完了", v964, cur, {}, now),
       run("v9.64 から、途中で切れた", v964, cur, { blocked: ["worktab.css"] }, "v9.64"),
       run("古い worktab.css が混ざった直後", v964, cur, { stale: { "worktab.css": v964 } }, "v9.64"),

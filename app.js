@@ -15,7 +15,7 @@ const {
 
 // 表示用のアプリ版数。更新を配布するときは sw.js の CACHE_VERSION も同じ番号に上げる
 // (キャッシュが切り替わらないと、画面の版数だけ新しくなって中身が古いままになる)
-const APP_VERSION = "v9.65";
+const APP_VERSION = "v9.66";
 // 地図ラベル(LeafletのTooltipはHTML文字列として解釈されるため、
 // 圃場名・作物名に記号が含まれてもタグとして実行されないようエスケープする)
 function escapeHtml(s) {
@@ -6306,7 +6306,7 @@ function useAxAsk() {
 }
 
 // 見出しを押すと開く欄
-const AxFold = ({ open, onToggle, title, children }) => React.createElement("div", { className: "ax-step" }, React.createElement("button", { type: "button", className: "ax-head", "aria-expanded": open, onClick: onToggle }, React.createElement("b", null, title), React.createElement("span", { className: "ax-chev" }, React.createElement(AxIcon, { n: "chevronDown" }))), open && React.createElement("div", { className: "ax-step-body" }, children));
+const AxFold = ({ open, onToggle, title, sub, children }) => React.createElement("div", { className: "ax-step" }, React.createElement("button", { type: "button", className: "ax-head", "aria-expanded": open, onClick: onToggle }, React.createElement("span", null, React.createElement("b", null, title), sub && React.createElement("span", { className: "ax-sub num" }, sub)), React.createElement("span", { className: "ax-chev" }, React.createElement(AxIcon, { n: "chevronDown" }))), open && React.createElement("div", { className: "ax-step-body" }, children));
 // 登録薬剤から選ぶ。数が増えたら名前と種類で絞り込める
 function AxPickSheet({ isOpen, onClose, title, list, onPick, children }) {
   const AX = window.Astryx;
@@ -6554,13 +6554,100 @@ function AxChemSearch(p) {
   }, label: "登録番号・名称で探す", height: "tall" }, React.createElement("div", { className: "ax-sheet" }, React.createElement("h2", null, "登録番号・名称で探す"), React.createElement(AX.TextInput, { label: "登録番号・農薬名・成分名", type: "search", hasAutoFocus: true, value: s.keyword, width: "100%", onChange: (t) => s.setKeyword(t) }), React.createElement("div", { className: "ax-checks", role: "group", "aria-label": "探す項目" }, by(s.byNo, s.setByNo, "登録番号"), by(s.byName, s.setByName, "農薬名"), by(s.byIngredient, s.setByIngredient, "成分名")), s.loadFailed ? React.createElement("p", { className: "ax-note" }, "農薬データが取り込まれていません。設定タブの「農薬データ」から取り込んでください。") : !s.chemDb ? React.createElement("p", { className: "ax-sub" }, "農薬データを読み込み中…") : React.createElement(React.Fragment, null, React.createElement("p", { className: "ax-sub num", role: "status" }, s.query ? "検索結果 " + s.results.length + "件" + (s.matched.length > CHEM_SEARCH_LIMIT ? "以上(絞り込んでください)" : "") : "探したい言葉を入れてください。"), s.results.length > 0 && React.createElement("ul", { className: "ax-list all" }, s.results.map((c) => React.createElement("li", { key: c.key }, React.createElement("span", null, React.createElement("b", null, c.nm), React.createElement("span", { className: "ax-sub num" }, "No.", c.n, "・", useLabel(c.u), "・", formLabel(c.f), c.ig ? "・" + c.ig : "")), s.isRegistered(c) ? React.createElement("span", { className: "ax-added" }, "登録済み") : React.createElement("button", { type: "button", className: "ax-add", "aria-label": c.nm + "を登録", onClick: () => s.register(c) }, "登録"))))), React.createElement("p", { className: "ax-sub" }, CHEM_SOURCE_NOTE), React.createElement(AX.Button, { width: "100%", label: "閉じる", onClick: p.onCancel })));
 }
 
+// ───── 防除記録(v9.66) ─────
+// 幅が広い画面では表で出す。境目は設計書 4.3 の 760px
+function useWide() {
+  const q = "(min-width: 760px)";
+  const [wide, setWide] = useState(() => window.matchMedia(q).matches);
+  useEffect(() => {
+    const m = window.matchMedia(q);
+    const on = () => setWide(m.matches);
+    m.addEventListener("change", on);
+    return () => m.removeEventListener("change", on);
+  }, []);
+  return wide;
+}
+
+// 印刷の直前に、全件の表を描く。ふだんは描かない(件数が多いと、絞り込むたびに重くなるため)
+function useRecordPrint(list) {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    const ready = () => window.ReactDOM.flushSync(() => setOn(true));
+    window.addEventListener("beforeprint", ready);
+    return () => window.removeEventListener("beforeprint", ready);
+  }, []);
+  useEffect(() => setOn(false), [list]);
+  return [on, () => {
+    window.ReactDOM.flushSync(() => setOn(true));
+    window.print();
+  }];
+}
+
+// 日付ごとにまとめる。「もっと見る」の途中で日付が切れても、件数はその日の全部を出す
+function groupRecordDays(v, rows) {
+  const total = new Map();
+  v.list.forEach((w) => {
+    const d = recordRow(w, null, "").date;
+    total.set(d, (total.get(d) || 0) + 1);
+  });
+  const days = [];
+  rows.forEach((w) => {
+    const f = v.resolve(w), r = recordRow(w, f, v.p.recorder);
+    if (!days.length || days[days.length - 1].date !== r.date) days.push({ date: r.date, count: total.get(r.date), rows: [] });
+    days[days.length - 1].rows.push({ id: w.id, key: recordFieldKey(w, f), r });
+  });
+  return days;
+}
+
+function AxRecordsTab(p) {
+  const AX = window.Astryx;
+  const v = useRecordsTab(p);
+  const { list, sum, field, period, team, remote, isRemote } = v;
+  const [open, setOpen] = useState(false);
+  const [chemOpen, setChemOpen] = useState(false);
+  const wide = useWide();
+  const [printing, print] = useRecordPrint(list);
+  const isDoubleTap = useDoubleTap();
+  const au = areaSuffix(p.areaUnitKey), vu = volSuffix(p.volUnitKey);
+  const teams = (isRemote && v.teamList.indexOf(team) < 0 ? [team].concat(v.teamList) : v.teamList).filter((t) => t !== p.teamCode);
+  const cond = [isRemote ? "チーム " + team : "この端末の記録", v.periodLabel, v.fieldName, v.chem.trim()].filter(Boolean).join(" ／ ");
+  // 圃場の履歴に切り替えると中身が変わるので、先頭から見せる。2回目の押下は、入れ替わった別のボタンに当たるので受けない
+  const pickField = (e, key) => {
+    if (isDoubleTap(e)) return;
+    v.setField(key);
+    const main = document.querySelector("main");
+    if (main) main.scrollTop = 0;
+  };
+  const chemTable = React.createElement("table", { className: "ax-table num" }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "薬剤"), React.createElement("th", null, "回数"), React.createElement("th", null, "使用量"))), React.createElement("tbody", null, sum.chems.map((c) => {
+    // 使用回数の上限は1圃場あたりの決まりなので、圃場を選んだときだけ並べる
+    const limit = field ? v.limitOf(c.name) : 0;
+    return React.createElement("tr", { key: c.name + "@" + c.unit, className: field && c.count >= limit ? "over" : "" }, React.createElement("td", null, c.name), React.createElement("td", null, c.count, "回", field ? " / 上限" + limit + "回" : ""), React.createElement("td", null, fmtChemAmount(c.amount, c.unit)));
+  })));
+  return React.createElement(React.Fragment, null, React.createElement(AxShell, { className: "ax no-print" }, React.createElement(AX.Card, { padding: 0 }, React.createElement(AxFold, { open, onToggle: () => setOpen(!open), title: "絞り込み", sub: cond }, React.createElement(AxSelect, { label: "チーム", value: team, onChange: (x) => {
+    if (x === "__new") {
+      v.setTeam("__new");
+      v.setTeamInput("");
+    } else v.openTeam(x);
+  }, options: [["", "この端末の記録" + (p.teamCode ? "(" + p.teamCode + ")" : "")]].concat(teams.map((t) => [t, t]), [["__new", "別のチームコードを入れる…"]]) }), team === "__new" && React.createElement("div", { className: "ax-row end" }, React.createElement(AX.TextInput, { label: "チームコード", value: v.teamInput, width: "100%", autoCapitalize: "off", onChange: (t) => v.setTeamInput(t), onKeyDown: (e) => {
+    if (e.key === "Enter" && !e.nativeEvent.isComposing && v.teamInput.trim()) v.openTeam(v.teamInput);
+  } }), React.createElement(AX.Button, { label: "読み込む", isDisabled: !v.teamInput.trim(), onClick: () => v.openTeam(v.teamInput) })), React.createElement(AxSelect, { label: "期間", value: period, onChange: v.setPeriod, options: [["season", "今シーズン"], ["month", "今月"], ["all", "全期間"], ["custom", "期間を指定"]] }), period === "custom" && React.createElement("div", { className: "ax-two dates" }, [["開始日", v.from, v.setFrom], ["終了日", v.to, v.setTo]].map((d) => React.createElement("label", { key: d[0], className: "ax-field" }, React.createElement("span", null, d[0]), React.createElement("input", { type: "date", className: "num", value: d[1], onChange: (e) => d[2](e.target.value) })))), React.createElement(AxSelect, { label: "圃場", value: field, onChange: v.setField, options: [["", "すべての圃場"]].concat(v.fieldOptions) }), React.createElement(AX.TextInput, { label: "薬剤名で探す", type: "search", value: v.chem, width: "100%", onChange: (t) => v.setChem(t) }), React.createElement("div", { className: "ax-two" }, React.createElement(AX.Button, { width: "100%", label: "条件を戻す", isDisabled: !(field || v.chem || period !== "season"), onClick: () => {
+    v.setPeriod("season");
+    v.setField("");
+    v.setChem("");
+  } }), React.createElement(AX.Button, { variant: "primary", width: "100%", label: list.length + "件を見る", onClick: () => setOpen(false) })))), isRemote && React.createElement(AX.Banner, { status: remote.error ? "error" : "info", collapsible: false, title: remote.loading ? "「" + team + "」の記録を読み込み中です" : remote.error ? "「" + team + "」の記録を読み込めませんでした" : "「" + team + "」の記録 " + remote.works.length + "件(" + remote.at + " 読み込み)", description: remote.error || "見るだけで、この端末には保存しません。" }, !remote.loading && React.createElement("div", { className: "ax-acts" }, React.createElement(AX.Button, { width: "100%", label: "再読み込み", onClick: () => v.openTeam(team) }))), React.createElement(AX.Card, { padding: 0 }, React.createElement("div", { className: "ax-pad ax-stack" }, React.createElement("div", { className: "ax-row between" }, React.createElement("h2", null, field ? v.fieldName + " の散布履歴" : "合計"), field && React.createElement("button", { type: "button", className: "ax-text end", onClick: (e) => pickField(e, "") }, "全圃場に戻す")), React.createElement("dl", { className: "ax-nums four num" }, [["散布回数", sum.count, "件"], ["圃場数", sum.fieldCount, "圃場"], ["合計面積", dispArea(sum.areaA, p.areaUnitKey), au], ["散布量", dispVol(sum.sprayL, p.volUnitKey), vu]].map((x) => React.createElement("div", { key: x[0] }, React.createElement("dt", null, x[0]), React.createElement("dd", null, x[1], React.createElement("small", null, x[2]))))), field && sum.chems.length > 0 && React.createElement("div", null, React.createElement("h3", null, "薬剤ごとの使用回数と使用量"), chemTable), field && sum.chems.length > 0 && period !== "season" && React.createElement("p", { className: "ax-sub" }, "使用回数の上限は作期ごとの決まりです。上限と比べるときは「今シーズン」で見てください。")), !field && sum.chems.length > 0 && React.createElement(AxFold, { open: chemOpen, onToggle: () => setChemOpen(!chemOpen), title: "薬剤ごとの使用量", sub: sum.chems.length + "剤" }, chemTable)), React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, React.createElement("div", { className: "ax-row between" }, React.createElement("h2", null, "記録 ", React.createElement("span", { className: "num" }, list.length, "件")), React.createElement("div", { className: "ax-row" }, React.createElement(AX.Button, { label: "CSV", isDisabled: !list.length, onClick: v.exportCSV }), React.createElement(AX.Button, { label: "印刷", isDisabled: !list.length, onClick: print }))), list.length === 0 ? React.createElement("p", { className: "ax-sub" }, isRemote && remote.loading ? "読み込み中…" : isRemote || p.works.some((w) => w.reported) ? "この条件に合う記録はありません。" : "散布済の記録はまだありません。「作業」タブで「散布済」にすると、ここに並びます。") : wide ? recordTable(v, list.slice(0, v.shown)) : React.createElement("div", null, groupRecordDays(v, list.slice(0, v.shown)).map((d) => React.createElement("section", { key: d.date, className: "ax-day" }, React.createElement("h3", { className: "num" }, d.date ? d.date.slice(0, 4) + "年" + dateLabel(d.date) : "日付なし", " ", React.createElement("span", null, d.count, "件")), d.rows.map(({ id, key, r }) => React.createElement("div", { key: id, className: "ax-rec" }, React.createElement("div", { className: "ax-row between" }, React.createElement("button", { type: "button", className: "ax-text", "aria-label": r.field + "の履歴を見る", onClick: (e) => pickField(e, key) }, r.field), React.createElement("span", { className: "ax-qty num" }, React.createElement("b", null, r.areaA !== "" ? dispArea(r.areaA, p.areaUnitKey) : "—"), " ", au, React.createElement("b", { className: "ax-gap" }, dispVol(r.sprayL, p.volUnitKey)), " ", vu)), React.createElement("p", { className: "num" }, r.chems.length ? r.chems.map((c) => c.name + (c.ratio ? " " + c.ratio + "倍" : "")).join("、") : "薬剤の記録なし"), React.createElement("p", { className: "ax-sub" }, [r.crop, r.by, r.memo].filter(Boolean).join(" ・ "))))))), list.length > v.shown && React.createElement(AX.Button, { width: "100%", label: "もっと見る(残り " + (list.length - v.shown) + "件)", onClick: () => v.setShown(v.shown + RECORD_PAGE) })))), printing && React.createElement("div", { className: "print-only", style: { display: "none" } }, recordTotalsCard(v), React.createElement("section", { style: S.card }, recordTable(v, list))));
+}
+
 // ═══════════════════ 防除記録タブ(v9.48) ═══════════════════
 // 散布済の記録を、期間・圃場・薬剤で絞り込んで見る。
 // 圃場を1つ選ぶと、その圃場の散布履歴と薬剤ごとの使用回数(上限つき)が見える。
 // 絞り込んだ結果をそのまま CSV と印刷に出す。
 // データは端末内の作業(共有で受け取った他端末の記録を含む)なので、圏外でも見られる。
 const RECORD_PAGE = 100; // 一度に描く件数。シーズン全部を一気に描くと重い
+// 防除記録タブ。絞り込み・集計は useRecordsTab、画面は新(AxRecordsTab)と旧(RecordsTabOld)のどちらか(v9.66)
 function RecordsTab(p) {
+  return pickUi(React.createElement(AxRecordsTab, p), React.createElement(RecordsTabOld, p));
+}
+function useRecordsTab(p) {
   const [period, setPeriod] = useState("season");
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
@@ -6670,6 +6757,273 @@ function RecordsTab(p) {
     downloadText(worksToCSV(list.slice().reverse(), resolve), "防除記録_" + (team ? team + "_" : "") + today() + ".csv");
     p.flash && p.flash("CSVを出力しました(" + list.length + "件)");
   };
+  return {
+    p,
+    period,
+    setPeriod,
+    from,
+    setFrom,
+    to,
+    setTo,
+    field,
+    setField,
+    chem,
+    setChem,
+    shown,
+    setShown,
+    team,
+    setTeam,
+    teamInput,
+    setTeamInput,
+    teamList,
+    remote,
+    openTeam,
+    isRemote,
+    resolve,
+    fieldOptions,
+    list,
+    sum,
+    fieldName,
+    limitOf,
+    periodLabel,
+    condText,
+    exportCSV
+  };
+}
+// 合計と薬剤ごとの量。以前の画面と、新旧の印刷で使う
+function recordTotalsCard(v) {
+  const {
+    p,
+    field,
+    fieldName,
+    period,
+    condText,
+    sum,
+    limitOf
+  } = v;
+  return /*#__PURE__*/React.createElement("section", {
+    style: S.card
+  }, /*#__PURE__*/React.createElement("div", {
+    style: S.cardLabel
+  }, field ? fieldName + " の散布履歴" : "合計"), /*#__PURE__*/React.createElement("div", {
+    style: {
+      ...S.cardLabel,
+      display: "none"
+    },
+    className: "print-only"
+  }, "防除記録 ", condText), /*#__PURE__*/React.createElement("div", {
+    style: S.totalsBar,
+    className: "num rec-totals"
+  }, [[sum.count, "件", "散布回数"], [sum.fieldCount, "圃場", "圃場数"], [dispArea(sum.areaA, p.areaUnitKey), areaSuffix(p.areaUnitKey), "合計面積"], [dispVol(sum.sprayL, p.volUnitKey), volSuffix(p.volUnitKey), "散布量"]].map((t, i) => /*#__PURE__*/React.createElement("div", {
+    key: i,
+    style: S.totalsItem
+  }, /*#__PURE__*/React.createElement("div", {
+    style: S.totalsNum
+  }, t[0], /*#__PURE__*/React.createElement("small", {
+    style: S.totalsUnit
+  }, " ", t[1])), /*#__PURE__*/React.createElement("div", {
+    style: S.totalsLabel
+  }, t[2])))), sum.chems.length > 0 && /*#__PURE__*/React.createElement("div", {
+    style: {
+      marginTop: 14
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 13,
+      fontWeight: 700,
+      color: "#66756a",
+      marginBottom: 4
+    }
+  }, field ? "薬剤ごとの使用回数と使用量" : "薬剤ごとの使用量"), sum.chems.map(c => {
+    // 使用回数の上限は1圃場あたりの決まりなので、圃場を選んだときだけ並べる
+    const limit = field ? limitOf(c.name) : 0;
+    const over = field && c.count >= limit;
+    return /*#__PURE__*/React.createElement("div", {
+      key: c.name + "@" + c.unit,
+      style: {
+        display: "flex",
+        alignItems: "baseline",
+        gap: 8,
+        padding: "7px 0",
+        borderTop: "1px solid #EEF2EA",
+        fontSize: 15
+      },
+      className: "num"
+    }, /*#__PURE__*/React.createElement("span", {
+      style: {
+        flex: 1,
+        minWidth: 0,
+        fontWeight: 700,
+        color: "#1C2B21",
+        overflowWrap: "anywhere"
+      }
+    }, c.name), /*#__PURE__*/React.createElement("span", {
+      style: {
+        color: over ? "#C74E36" : "#66756a",
+        fontWeight: over ? 800 : 600,
+        whiteSpace: "nowrap"
+      }
+    }, c.count, "回", field ? " / 上限" + limit + "回" : ""), /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontWeight: 700,
+        whiteSpace: "nowrap",
+        minWidth: 76,
+        textAlign: "right"
+      }
+    }, fmtChemAmount(c.amount, c.unit)));
+  }), field && period !== "season" && /*#__PURE__*/React.createElement("p", {
+    style: {
+      ...S.memoLine,
+      marginTop: 8
+    },
+    className: "no-print"
+  }, "※ 使用回数の上限は作期ごとの決まりです。上限と比べるときは「今シーズン」で見てください。")));
+}
+// 記録の表。以前の画面、新しい画面の広い画面、新旧の印刷で使う
+function recordTable(v, rows) {
+  const {
+    p,
+    field,
+    setField,
+    resolve
+  } = v;
+  return /*#__PURE__*/React.createElement("div", {
+    style: S.recTableWrap,
+    className: "rec-table-wrap"
+  }, /*#__PURE__*/React.createElement("table", {
+    style: S.recTable,
+    className: "num rec-table"
+  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, ["散布日", "圃場", "作物", "実績面積(" + areaSuffix(p.areaUnitKey) + ")", "薬剤(倍率)", "散布量(" + volSuffix(p.volUnitKey) + ")", "記録者", "備考"].map((h, i) => /*#__PURE__*/React.createElement("th", {
+    key: i,
+    style: {
+      ...S.recTh,
+      ...(i === 0 ? S.recStickyTh : {}),
+      ...(i === 3 || i === 5 ? {
+        textAlign: "right"
+      } : {})
+    }
+  }, h)))), /*#__PURE__*/React.createElement("tbody", null, rows.map((w, ri) => {
+    const f = resolve(w);
+    const r = recordRow(w, f, p.recorder);
+    const bg = ri % 2 ? "#F6F8F3" : "#fff";
+    return /*#__PURE__*/React.createElement("tr", {
+      key: w.id
+    }, /*#__PURE__*/React.createElement("td", {
+      "data-label": "散布日",
+      style: {
+        ...S.recTd,
+        ...S.recStickyTd,
+        background: bg,
+        whiteSpace: "nowrap"
+      }
+    }, r.date), /*#__PURE__*/React.createElement("td", {
+      "data-label": "圃場",
+      style: {
+        ...S.recTd,
+        background: bg,
+        whiteSpace: "nowrap"
+      }
+    }, /*#__PURE__*/React.createElement("button", {
+      // 圃場名を押すと、その圃場の履歴に絞り込む
+      onClick: () => setField(recordFieldKey(w, f)),
+      style: {
+        border: "none",
+        background: "transparent",
+        padding: 0,
+        cursor: "pointer",
+        color: "#1C2B21",
+        fontWeight: 700,
+        fontSize: "inherit",
+        textAlign: "left",
+        textDecoration: field ? "none" : "underline dotted",
+        whiteSpace: "normal",
+        overflowWrap: "anywhere"
+      },
+      title: "この圃場の履歴を見る"
+    }, r.field)), /*#__PURE__*/React.createElement("td", {
+      "data-label": "作物",
+      style: {
+        ...S.recTd,
+        background: bg,
+        whiteSpace: "nowrap"
+      }
+    }, r.crop || null), /*#__PURE__*/React.createElement("td", {
+      "data-label": "実績面積(" + areaSuffix(p.areaUnitKey) + ")",
+      style: {
+        ...S.recTd,
+        background: bg,
+        textAlign: "right",
+        whiteSpace: "nowrap"
+      }
+    }, r.areaA !== "" ? dispArea(r.areaA, p.areaUnitKey) : ""), /*#__PURE__*/React.createElement("td", {
+      "data-label": "薬剤(倍率)",
+      style: {
+        ...S.recTd,
+        background: bg,
+        minWidth: 150
+      }
+    }, r.chems.length ? r.chems.map((c, i) => /*#__PURE__*/React.createElement("div", {
+      key: i,
+      style: {
+        whiteSpace: "nowrap"
+      }
+    }, c.name, c.ratio && /*#__PURE__*/React.createElement("span", {
+      style: {
+        color: "#66756a"
+      }
+    }, " ", c.ratio, "倍"))) : "—"), /*#__PURE__*/React.createElement("td", {
+      "data-label": "散布量(" + volSuffix(p.volUnitKey) + ")",
+      style: {
+        ...S.recTd,
+        background: bg,
+        textAlign: "right",
+        whiteSpace: "nowrap",
+        fontWeight: 700
+      }
+    }, dispVol(r.sprayL, p.volUnitKey)), /*#__PURE__*/React.createElement("td", {
+      "data-label": "記録者",
+      style: {
+        ...S.recTd,
+        background: bg,
+        whiteSpace: "nowrap"
+      }
+    }, r.by), /*#__PURE__*/React.createElement("td", {
+      "data-label": "備考",
+      style: {
+        ...S.recTd,
+        background: bg,
+        minWidth: 120
+      }
+    }, r.memo || null));
+  }))));
+}
+function RecordsTabOld(p) {
+  const v = useRecordsTab(p);
+  const {
+    period,
+    setPeriod,
+    from,
+    setFrom,
+    to,
+    setTo,
+    field,
+    setField,
+    chem,
+    setChem,
+    shown,
+    setShown,
+    team,
+    setTeam,
+    teamInput,
+    setTeamInput,
+    teamList,
+    remote,
+    openTeam,
+    isRemote,
+    fieldOptions,
+    list,
+    exportCSV
+  } = v;
   const inputStyle = {
     width: "100%",
     padding: "10px 12px",
@@ -6818,83 +7172,7 @@ function RecordsTab(p) {
       ...S.smallSecondary,
       marginTop: 12
     }
-  }, "条件をもとに戻す")), /*#__PURE__*/React.createElement("section", {
-    style: S.card
-  }, /*#__PURE__*/React.createElement("div", {
-    style: S.cardLabel
-  }, field ? fieldName + " の散布履歴" : "合計"), /*#__PURE__*/React.createElement("div", {
-    style: {
-      ...S.cardLabel,
-      display: "none"
-    },
-    className: "print-only"
-  }, "防除記録 ", condText), /*#__PURE__*/React.createElement("div", {
-    style: S.totalsBar,
-    className: "num rec-totals"
-  }, [[sum.count, "件", "散布回数"], [sum.fieldCount, "圃場", "圃場数"], [dispArea(sum.areaA, p.areaUnitKey), areaSuffix(p.areaUnitKey), "合計面積"], [dispVol(sum.sprayL, p.volUnitKey), volSuffix(p.volUnitKey), "散布量"]].map((t, i) => /*#__PURE__*/React.createElement("div", {
-    key: i,
-    style: S.totalsItem
-  }, /*#__PURE__*/React.createElement("div", {
-    style: S.totalsNum
-  }, t[0], /*#__PURE__*/React.createElement("small", {
-    style: S.totalsUnit
-  }, " ", t[1])), /*#__PURE__*/React.createElement("div", {
-    style: S.totalsLabel
-  }, t[2])))), sum.chems.length > 0 && /*#__PURE__*/React.createElement("div", {
-    style: {
-      marginTop: 14
-    }
-  }, /*#__PURE__*/React.createElement("div", {
-    style: {
-      fontSize: 13,
-      fontWeight: 700,
-      color: "#66756a",
-      marginBottom: 4
-    }
-  }, field ? "薬剤ごとの使用回数と使用量" : "薬剤ごとの使用量"), sum.chems.map(c => {
-    // 使用回数の上限は1圃場あたりの決まりなので、圃場を選んだときだけ並べる
-    const limit = field ? limitOf(c.name) : 0;
-    const over = field && c.count >= limit;
-    return /*#__PURE__*/React.createElement("div", {
-      key: c.name + "@" + c.unit,
-      style: {
-        display: "flex",
-        alignItems: "baseline",
-        gap: 8,
-        padding: "7px 0",
-        borderTop: "1px solid #EEF2EA",
-        fontSize: 15
-      },
-      className: "num"
-    }, /*#__PURE__*/React.createElement("span", {
-      style: {
-        flex: 1,
-        minWidth: 0,
-        fontWeight: 700,
-        color: "#1C2B21",
-        overflowWrap: "anywhere"
-      }
-    }, c.name), /*#__PURE__*/React.createElement("span", {
-      style: {
-        color: over ? "#C74E36" : "#66756a",
-        fontWeight: over ? 800 : 600,
-        whiteSpace: "nowrap"
-      }
-    }, c.count, "回", field ? " / 上限" + limit + "回" : ""), /*#__PURE__*/React.createElement("span", {
-      style: {
-        fontWeight: 700,
-        whiteSpace: "nowrap",
-        minWidth: 76,
-        textAlign: "right"
-      }
-    }, fmtChemAmount(c.amount, c.unit)));
-  }), field && period !== "season" && /*#__PURE__*/React.createElement("p", {
-    style: {
-      ...S.memoLine,
-      marginTop: 8
-    },
-    className: "no-print"
-  }, "※ 使用回数の上限は作期ごとの決まりです。上限と比べるときは「今シーズン」で見てください。"))), /*#__PURE__*/React.createElement("section", {
+  }, "条件をもとに戻す")), recordTotalsCard(v), /*#__PURE__*/React.createElement("section", {
     style: S.card
   }, /*#__PURE__*/React.createElement("div", {
     style: {
@@ -6935,115 +7213,7 @@ function RecordsTab(p) {
     }
   }, "印刷"))), list.length === 0 && /*#__PURE__*/React.createElement("p", {
     style: S.empty
-  }, isRemote ? remote.loading ? "読み込み中…" : "この条件に合う記録はありません。" : p.works.some(w => w.reported) ? "この条件に合う記録はありません。" : "散布済の記録はまだありません。作業タブで「散布済」にすると、ここに並びます。"), list.length > 0 && /*#__PURE__*/React.createElement("div", {
-    style: S.recTableWrap,
-    className: "rec-table-wrap"
-  }, /*#__PURE__*/React.createElement("table", {
-    style: S.recTable,
-    className: "num rec-table"
-  }, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, ["散布日", "圃場", "作物", "実績面積(" + areaSuffix(p.areaUnitKey) + ")", "薬剤(倍率)", "散布量(" + volSuffix(p.volUnitKey) + ")", "記録者", "備考"].map((h, i) => /*#__PURE__*/React.createElement("th", {
-    key: i,
-    style: {
-      ...S.recTh,
-      ...(i === 0 ? S.recStickyTh : {}),
-      ...(i === 3 || i === 5 ? {
-        textAlign: "right"
-      } : {})
-    }
-  }, h)))), /*#__PURE__*/React.createElement("tbody", null, list.slice(0, shown).map((w, ri) => {
-    const f = resolve(w);
-    const r = recordRow(w, f, p.recorder);
-    const bg = ri % 2 ? "#F6F8F3" : "#fff";
-    return /*#__PURE__*/React.createElement("tr", {
-      key: w.id
-    }, /*#__PURE__*/React.createElement("td", {
-      "data-label": "散布日",
-      style: {
-        ...S.recTd,
-        ...S.recStickyTd,
-        background: bg,
-        whiteSpace: "nowrap"
-      }
-    }, r.date), /*#__PURE__*/React.createElement("td", {
-      "data-label": "圃場",
-      style: {
-        ...S.recTd,
-        background: bg,
-        whiteSpace: "nowrap"
-      }
-    }, /*#__PURE__*/React.createElement("button", {
-      // 圃場名を押すと、その圃場の履歴に絞り込む
-      onClick: () => setField(recordFieldKey(w, f)),
-      style: {
-        border: "none",
-        background: "transparent",
-        padding: 0,
-        cursor: "pointer",
-        color: "#1C2B21",
-        fontWeight: 700,
-        fontSize: "inherit",
-        textAlign: "left",
-        textDecoration: field ? "none" : "underline dotted",
-        whiteSpace: "normal",
-        overflowWrap: "anywhere"
-      },
-      title: "この圃場の履歴を見る"
-    }, r.field)), /*#__PURE__*/React.createElement("td", {
-      "data-label": "作物",
-      style: {
-        ...S.recTd,
-        background: bg,
-        whiteSpace: "nowrap"
-      }
-    }, r.crop || null), /*#__PURE__*/React.createElement("td", {
-      "data-label": "実績面積(" + areaSuffix(p.areaUnitKey) + ")",
-      style: {
-        ...S.recTd,
-        background: bg,
-        textAlign: "right",
-        whiteSpace: "nowrap"
-      }
-    }, r.areaA !== "" ? dispArea(r.areaA, p.areaUnitKey) : ""), /*#__PURE__*/React.createElement("td", {
-      "data-label": "薬剤(倍率)",
-      style: {
-        ...S.recTd,
-        background: bg,
-        minWidth: 150
-      }
-    }, r.chems.length ? r.chems.map((c, i) => /*#__PURE__*/React.createElement("div", {
-      key: i,
-      style: {
-        whiteSpace: "nowrap"
-      }
-    }, c.name, c.ratio && /*#__PURE__*/React.createElement("span", {
-      style: {
-        color: "#66756a"
-      }
-    }, " ", c.ratio, "倍"))) : "—"), /*#__PURE__*/React.createElement("td", {
-      "data-label": "散布量(" + volSuffix(p.volUnitKey) + ")",
-      style: {
-        ...S.recTd,
-        background: bg,
-        textAlign: "right",
-        whiteSpace: "nowrap",
-        fontWeight: 700
-      }
-    }, dispVol(r.sprayL, p.volUnitKey)), /*#__PURE__*/React.createElement("td", {
-      "data-label": "記録者",
-      style: {
-        ...S.recTd,
-        background: bg,
-        whiteSpace: "nowrap"
-      }
-    }, r.by), /*#__PURE__*/React.createElement("td", {
-      "data-label": "備考",
-      style: {
-        ...S.recTd,
-        background: bg,
-        minWidth: 120
-      }
-    }, r.memo || null));
-  })))), list.length > shown && /*#__PURE__*/React.createElement("button", {
+  }, isRemote ? remote.loading ? "読み込み中…" : "この条件に合う記録はありません。" : p.works.some(w => w.reported) ? "この条件に合う記録はありません。" : "散布済の記録はまだありません。作業タブで「散布済」にすると、ここに並びます。"), list.length > 0 && recordTable(v, list.slice(0, shown)), list.length > shown && /*#__PURE__*/React.createElement("button", {
     onClick: () => setShown(shown + RECORD_PAGE),
     style: {
       ...S.smallSecondary,
@@ -11198,7 +11368,7 @@ function SettingsTab(p) {
     value: "old"
   }, "以前の画面"))), React.createElement("p", {
     style: S.note
-  }, canUseAstryx() ? "この端末だけの設定です。画面の上と下のタブ、薬剤登録・希釈計算、作業予定・進捗確認に効きます。ほかのタブは今のところ以前の画面だけです。切り替えても、記録と入力した内容は変わりません。" : "この端末のブラウザは新しい画面に対応していないため、以前の画面を使います。"))), React.createElement("section", {
+  }, canUseAstryx() ? "この端末だけの設定です。画面の上と下のタブ、薬剤登録・希釈計算、作業予定・進捗確認、防除記録に効きます。ほかのタブは今のところ以前の画面だけです。切り替えても、記録と入力した内容は変わりません。" : "この端末のブラウザは新しい画面に対応していないため、以前の画面を使います。"))), React.createElement("section", {
     style: S.card
   }, collapsibleHead("作物マスタ(圃場登録時に選べる作物)", openSec.crop, () => toggleSec("crop")), openSec.crop && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     style: {
@@ -11503,7 +11673,7 @@ function SettingsTab(p) {
     desc: "衛星写真上で圃場を囲んで登録できます。地図エンジンは設定タブで「無料地図(Leaflet)」と「Google マップ」を切り替えられます(既定は無料地図)。どちらで登録した圃場も共通のデータとして扱われ、エンジンを切り替えても圃場は消えません。「✏ 圃場を囲む」を押してから地図をタップすると頂点が打たれ、打った点はドラッグで位置調整できます。作図パネルの「頂点を追加」をOFFにすると、地図をタップしても頂点が増えません。形を整えている最中に地図を触って離れた場所に点ができるのを防げます(登録済みの圃場をタップして編集を始めたときは最初からOFFです)。頂点を消すときは「🗑 頂点を消す」をONにしてから頂点をタップします。ONの間は全部の頂点が✕になり、タップしたものがその場で消えます(ONの間は「頂点を追加」は自動でOFFになります)。頂点と頂点の間に出る小さな丸をドラッグすると、その辺の途中に頂点を足せるので、四角形以外の形も囲めます(触れただけでは増えません。形を確かめたいときに誤って頂点が増えないようにしてあります)。「↩ 1つ戻す」は追加・移動・削除・挿入を1手ずつ戻せます。3点以上打つと面積が自動計算されます。圃場名を入力して「この圃場を登録」で保存すると圃場マスタにも自動登録されます。無料地図では国土地理院の衛星写真と国土地理院の標準地図(道路・地名)を、Googleマップでは衛星写真と道路・地名を同時表示(hybrid)と地図表示を切り替えられます。「📍 現在地」でGPS位置を地図に表示できます。「🔍 住所・地名を入力して地図を移動」に住所や地名を入れると、その場所へ地図がジャンプします(国土地理院の住所検索を使うためAPIキー不要で、無料地図・Googleマップの両方で使えます)。PC・タブレットでは地図がフルワイドで大きく表示されます。「🚗 ナビ」でGoogleマップアプリのナビが起動します。登録済みの圃場は赤い輪郭で表示されます。衛星写真は緑や茶が大半なので、赤が最も輪郭を追いやすいためです。中の作物の様子が見えるよう、塗りは薄く輪郭は濃くしてあります。拡大すると圃場名・作物名・面積の札が出ます。地図は画面の縦幅いっぱいに自動で広がるので、スクロールせずに全体を見られます。「⛶」を押すと見出しやタブバーも隠して完全な全画面になります。全画面で作図していないときは下の帯に「✏ 圃場を囲む」と「✕ 全画面」が出るので、全画面のまま次の圃場を囲めます(登録した圃場をタップすれば、全画面のまま形を直せます)。作図中は右上の「✕ 全画面をやめる」で戻ります。圃場の一覧は上の「圃場一覧」に切り替えると出ます。一覧は地区ごとに折りたためて検索もでき、見出しの「👁 表示中」を押すとその地区を地図から一時的に消せます(端末には保存されないので、アプリを開き直すと元に戻ります)。各行の👁でも1圃場ずつ切り替えられます。Googleマップを使うには設定タブでAPIキーの登録が必要です。"
   }, {
     title: "📖 防除記録タブ",
-    desc: "散布済の記録を一覧で見るタブです。チーム・期間(今シーズン/今月/全期間/期間指定)・圃場・薬剤名で絞り込み、件数・圃場数・合計面積・散布量を確認できます。「CSV」で書き出し、「印刷」で紙やPDFにできます。別のチームコードを入れると、そのチームの記録を読み込んで表示します(記録はこの端末に保存しませんが、入力したコードは選択肢に残ります)。0件のときはコードの打ち間違いを確かめてください。"
+    desc: "散布済の記録を一覧で見るタブです。「絞り込み」を押すと、チーム・期間(今シーズン/今月/全期間/期間を指定)・圃場・薬剤名で絞れます。閉じていても、今の条件が1行で出ます。その下に、散布回数・圃場数・合計面積・散布量と、薬剤ごとの使用量が出ます。圃場名を押すと、その圃場の履歴になり、薬剤ごとの使用回数を上限と並べて確かめられます。上限に達した薬剤は赤で出ます。スマホでは日付ごとに、パソコンなど幅の広い画面では表で出します。「CSV」で書き出し、「印刷」で紙やPDFにできます(どちらも、絞り込んだ記録を全件出します)。別のチームコードを入れると、そのチームの記録を読み込んで表示します(記録はこの端末に保存しませんが、入力したコードは選択肢に残ります)。0件のときはコードの打ち間違いを確かめてください。"
   }, {
     title: "📋 圃場マスタ・薬剤マスタの置き場所",
     desc: "圃場の一覧は地図タブの「圃場一覧」、薬剤の一覧は調合タブの「登録薬剤」にあります。圃場は地図で「✏ 圃場を囲む」から登録し、圃場一覧で編集・削除します。圃場名・作物名・面積・地区を登録します。「地区」は圃場をまとめる任意の名前で、一覧の見出しや作業タブの一括追加に使います。薬剤は「登録薬剤」で登録するほか、作業タブで使うと自動で貯まります。「総使用回数の上限」を登録すると、上限に近づいたときに画面の上に警告が出ます(未登録のときの3回は仮の値です。必ず製品ラベルの総使用回数を登録してください)。"

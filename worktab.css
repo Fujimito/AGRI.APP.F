@@ -1,4 +1,4 @@
-/* 版の印(sw.js が、古いファイルの混ざりを見つけるのに使う): v9.65 */
+/* 版の印(sw.js が、古いファイルの混ざりを見つけるのに使う): v9.66 */
 /* 新しい画面(v9.64〜)の配置。部品そのものの見た目は astryx.css。
    すべて ax で始まる名前の中だけに効かせ、以前の画面には影響させない。
    決まり: 押せる部分は48px以上(主なボタン56px)、入力欄の文字16px以上、補足13px以上 */
@@ -137,7 +137,7 @@
 .ax-row.end > :not(:first-child) { flex: none; }
 /* index.html の「main button { min-width: 0 }」より優先させるため .ax を重ねる */
 .ax .ax-text { align-self: flex-start; min-width: 48px; min-height: 48px; padding: 0; border: 0; background: none; color: #24693F; font: inherit; font-weight: 700; text-align: left; text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
-.ax .ax-text.end { margin-left: auto; text-align: right; }
+.ax .ax-text.end { flex: none; margin-left: auto; text-align: right; }
 .ax-now { margin-left: auto; font-size: 18px; font-weight: 800; }
 .ax .ax-now + .ax-text.end { margin-left: 0; }
 .ax-now small { font-size: 14px; font-weight: 600; }
@@ -169,3 +169,24 @@
 .ax-checks { display: flex; flex-wrap: wrap; column-gap: 20px; }
 .ax-check { display: flex; align-items: center; gap: 8px; min-height: 48px; }
 .ax-check input { flex: none; width: 26px; height: 26px; accent-color: #24693F; }
+
+/* 防除記録 */
+.ax-nums.four { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.ax-nums.four dd { font-size: 28px; overflow-wrap: anywhere; }
+@media (max-width: 379px) { .ax-nums.four dd { font-size: 22px; } }
+@media (min-width: 760px) { .ax-nums.four { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.ax-table tr.over td { color: #A3281A; font-weight: 700; }
+.ax-day h3 { position: sticky; top: 0; z-index: 1; margin: 0; padding: 8px 12px; border-radius: 6px; background: #E3E9DE; font-size: 15px; }
+.ax-day h3 span { margin-left: 8px; font-weight: 500; }
+.ax-rec { padding: 6px 0 12px; border-bottom: 1px solid #D3DCCB; }
+.ax-rec:last-child { border-bottom: 0; }
+.ax-rec p { overflow-wrap: anywhere; }
+.ax .ax-rec .ax-text { flex: 0 1 auto; color: #1C2B21; font-size: 17px; overflow-wrap: anywhere; }
+.ax-qty { flex: none; text-align: right; }
+.ax-gap { margin-left: 12px; }
+/* 幅が狭いと日付の年が欠けるので、縦に並べる */
+@media (max-width: 379px) { .ax-two.dates { grid-template-columns: minmax(0, 1fr); } }
+/* 広い画面の表。圃場名のボタンも、ほかと同じ高さで押せるようにする */
+.ax .rec-table-wrap { margin-top: 0 !important; }
+.ax .rec-table td { vertical-align: middle !important; }
+.ax .rec-table button { min-width: 48px; min-height: 48px; }
