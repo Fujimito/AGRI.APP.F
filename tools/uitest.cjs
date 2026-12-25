@@ -94,10 +94,11 @@ async function openApp({ width = 390, storage = SAMPLE, dir = ROOT, sw = false, 
   await page.evaluate(s => { localStorage.clear(); Object.keys(s).forEach(k => localStorage.setItem(k, s[k])); }, storage);
   await page.reload();
   const read = key => page.evaluate(k => JSON.parse(localStorage.getItem(k) || "null"), key);
-  const tab = name => page.locator(".app-tabbar button", { hasText: name }).click();
+  const tab = name => page.locator(".app-tabbar button").nth(["薬剤登録", "作業予定", "圃場登録", "防除記録", "設定"].indexOf(name)).click(); // 新旧で表示名が違うので、並びで選ぶ
   const btn = name => page.getByRole("button", { name }).first();
+  const seg = name => page.getByText(name, { exact: true }).first().click(); // 切り替え(部品では button ではない)
   const close = async () => { await ctx.close(); server.close(); };
-  return { page, server, errors, outside, read, tab, btn, close };
+  return { page, server, errors, outside, read, tab, btn, seg, close };
 }
 // 更新の試験用に、アプリ一式を一時フォルダへ置く。rev を渡すと、その時点の版を取り出す
 const APP_FILES = "*.html *.js *.css *.json *.png images";
@@ -110,6 +111,27 @@ function appCopy(rev) {
 }
 const versionOf = dir => fs.readFileSync(path.join(dir, "app.js"), "utf8").match(/APP_VERSION = "(v[\d.]+)"/)[1];
 const supabaseOf = outside => outside.filter(h => h.includes("supabase"));
+
+// 押せる部分48px以上、文字切れ・はみ出しなし、文字の大きさ。開いている画面があればその中を見る
+const audit = (page, sel = ".ax") => page.evaluate(sel => {
+  const out = [];
+  if (document.documentElement.scrollWidth > innerWidth) out.push("横にはみ出す " + document.documentElement.scrollWidth);
+  const root = document.querySelector("dialog[open]") || document.querySelector(sel);
+  root.querySelectorAll("button, select, input").forEach(el => {
+    if (el.closest('[role="radiogroup"]') || el.type === "checkbox" || !el.checkVisibility()) return; // 切り替えの内側は例外
+    const box = el.tagName === "INPUT" && el.type !== "date" ? el.parentElement : el;
+    const r = box.getBoundingClientRect();
+    const name = (el.getAttribute("aria-label") || el.textContent || el.labels && el.labels[0] && el.labels[0].textContent || el.tagName).slice(0, 14);
+    if (Math.min(r.height, r.width) < (name === "CSV" && el.closest(".between") ? 44 : 48)) out.push(name + " " + Math.round(r.width) + "x" + Math.round(r.height));
+    if (r.right > innerWidth + 0.5 || r.left < -0.5) out.push(name + " が画面の外");
+    if (el.tagName === "BUTTON" && [el, ...el.querySelectorAll("*")].some(x => x.scrollWidth > x.clientWidth + 1 && x.clientWidth > 1 && getComputedStyle(x).overflowX !== "visible")) out.push(name + " の文字が切れる");
+    if (el.tagName !== "BUTTON" && parseFloat(getComputedStyle(el).fontSize) < 16) out.push(name + " の文字が小さい");
+  });
+  root.querySelectorAll("*").forEach(el => {
+    if ([...el.childNodes].some(n => n.nodeType === 3 && n.data.trim()) && el.checkVisibility() && el.getBoundingClientRect().width > 1 && parseFloat(getComputedStyle(el).fontSize) < 13) out.push("13px未満: " + el.textContent.slice(0, 12));
+  });
+  return [...new Set(out)];
+}, sel);
 
 const TESTS = {
   // 作業タブ: 圃場 → 薬剤 → 投下量 → 地図で実績。新旧の画面で同じ結果になること
@@ -283,28 +305,7 @@ const TESTS = {
     await Promise.all([320, 390, 1024].map(async width => {
       const a = await openApp({ width, storage: { ...dayStorage(FIELDS, { reported: 1 }), "tankmix:recorder": "見本" } });
       await a.tab("作業予定");
-      const seen = async where => {
-        const bad = await a.page.evaluate(() => {
-          const out = [];
-          if (document.documentElement.scrollWidth > innerWidth) out.push("横にはみ出す " + document.documentElement.scrollWidth);
-          const root = document.querySelector("dialog[open]") || document.querySelector(".ax");
-          root.querySelectorAll("button, select, input").forEach(el => {
-            if (el.closest('[role="radiogroup"]') || !el.checkVisibility()) return; // 切り替えの内側は例外
-            const box = el.tagName === "INPUT" && el.type !== "date" ? el.parentElement : el;
-            const r = box.getBoundingClientRect();
-            const name = (el.getAttribute("aria-label") || el.textContent || el.labels && el.labels[0] && el.labels[0].textContent || el.tagName).slice(0, 14);
-            if (Math.min(r.height, r.width) < (name === "CSV" && el.closest(".between") ? 44 : 48)) out.push(name + " " + Math.round(r.width) + "x" + Math.round(r.height));
-            if (r.right > innerWidth + 0.5 || r.left < -0.5) out.push(name + " が画面の外");
-            if (el.tagName === "BUTTON" && [el, ...el.querySelectorAll("*")].some(x => x.scrollWidth > x.clientWidth + 1 && x.clientWidth > 1 && getComputedStyle(x).overflowX !== "visible")) out.push(name + " の文字が切れる");
-            if (el.tagName !== "BUTTON" && parseFloat(getComputedStyle(el).fontSize) < 16) out.push(name + " の文字が小さい");
-          });
-          root.querySelectorAll("*").forEach(el => {
-            if ([...el.childNodes].some(n => n.nodeType === 3 && n.data.trim()) && el.checkVisibility() && el.getBoundingClientRect().width > 1 && parseFloat(getComputedStyle(el).fontSize) < 13) out.push("13px未満: " + el.textContent.slice(0, 12));
-          });
-          return [...new Set(out)];
-        });
-        check(width + "px " + where, bad, []);
-      };
+      const seen = async where => check(width + "px " + where, await audit(a.page), []);
       await seen("閉じた状態");
       if (await a.page.locator("#prep-fields").count() === 0) await a.btn(/^本日の作業圃場登録/).click();
       for (const k of ["fields", "chems", "rate", "share"]) {
@@ -364,13 +365,13 @@ const TESTS = {
     await a.page.getByLabel("投下量(L/10a)").fill("1.6");
     const pick = async label => {
       await a.tab("設定");
-      const sel = a.page.getByLabel("作業タブの画面");
-      if (!await sel.count()) await a.btn("作業タブの画面").click();
+      const sel = a.page.getByLabel("使う画面");
+      if (!await sel.count()) await a.btn("画面の新旧").click();
       await a.page.locator("select", { has: a.page.locator('option[value="old"]') }).selectOption({ label });
       await a.tab("作業予定");
     };
     await pick("以前の画面");
-    check("以前の画面になる", await a.page.locator(".ax").count(), 0);
+    check("以前の画面になる", await a.page.locator(".ax, .axh, .axt").count(), 0);
     const all = await a.page.locator("#root").innerText();
     check("入力した薬剤が残る", all.includes("見本剤C"), true);
     await a.btn(/本日の作業圃場登録/).click();
@@ -378,6 +379,7 @@ const TESTS = {
     check("入力した投下量が残る", await a.page.getByPlaceholder("10a", { exact: true }).inputValue(), "1.6");
     await pick("新しい画面");
     check("新しい画面に戻る", await a.page.locator(".ax").count(), 1);
+    check("上部と下のタブも戻る", await a.page.locator(".axh, .axt").count(), 2);
     check("switch 画面のエラー", a.errors, []);
     // 設定を保存できない端末でも、開いている間は切り替わる
     await a.page.evaluate(() => { const f = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (k === "tankmix:workui") throw new Error("保存できない"); return f.call(this, k, v); }; });
@@ -394,13 +396,252 @@ const TESTS = {
     await a.close();
   },
 
+  // 画面上部と下のタブ
+  async frame() {
+    const team = { ...dayStorage(FIELDS, { reported: 2 }), "tankmix:teamcode": "見本チーム" };
+    const a = await openApp({ touch: true, storage: SAMPLE });
+    const st = () => a.page.locator(".axh-st").innerText();
+    check("チームが無い", await st(), "チーム未設定");
+    check("実績が無ければ送信ボタンは出ない", await a.page.locator(".axh-send").count(), 0);
+    await a.page.locator(".axh-st").click();
+    const sheet = a.page.locator("dialog[open]");
+    check("版が見える", (await sheet.innerText()).includes(versionOf(ROOT)), true);
+    await a.page.waitForTimeout(500);
+    check("共有の状態の大きさ", await audit(a.page), []);
+    await a.btn("共有をオフにする").click();
+    check("オフが先に出る", await st(), "共有オフ");
+    await a.page.context().setOffline(true);
+    await a.page.waitForTimeout(100);
+    check("圏外が最も先に出る", await st(), "圏外");
+    await a.page.context().setOffline(false);
+    await a.page.waitForTimeout(600);
+    await a.page.locator(".axh-st").click();
+    await a.btn("共有をオンにする").click();
+    check("オンに戻る", await st(), "チーム未設定");
+    await a.page.waitForTimeout(600);
+    await a.page.locator(".axh-st").click();
+    await a.btn("チームの設定を開く").click();
+    await a.page.getByText("チームコード", { exact: false }).first().waitFor();
+    check("設定タブへ移る", await a.page.locator(".axt [aria-current]").innerText(), "設定");
+    await a.page.locator("main").evaluate(el => { el.scrollTop = 300; });
+    await a.tab("薬剤登録");
+    check("タブを替えたら先頭から", await a.page.locator("main").evaluate(el => el.scrollTop), 0);
+    await a.tab("設定");
+    check("次に設定を開いたときは畳んである", await a.page.getByPlaceholder(/チーム/).count(), 0);
+    check("frame 画面のエラー", a.errors, []);
+    await a.close();
+
+    await Promise.all([320, 390, 1024].map(async width => {
+      const b = await openApp({ width, storage: width === 390 ? { ...team, "tankmix:teamcode": "" } : team });
+      check(width + "px 実績送信が出る", await b.page.locator(".axh-send").innerText(), "実績送信 2件");
+      check(width + "px 上部", await audit(b.page, ".axh"), []);
+      check(width + "px 下のタブ", await audit(b.page, ".axt"), []);
+      check(width + "px 上部が1段", (await b.page.locator(".axh").boundingBox()).height < 60, true);
+      if (process.env.UITEST_SHOTS) await b.page.screenshot({ path: path.join(process.env.UITEST_SHOTS, width + "-frame.png") });
+      await b.page.locator(".axh-send").click();
+      check(width + "px 押すと作業タブへ", await b.page.locator(".axt [aria-current]").innerText(), "作業");
+      await b.close();
+    }));
+
+    // 上部だけ、下のタブだけが壊れても、以前のもので操作できる
+    const c = await openApp({ storage: team });
+    await c.page.evaluate(() => { window.AxTabs = AxTabs; window.Astryx = { ...window.Astryx, Theme: () => { throw new Error("試験用のエラー"); } }; });
+    await c.page.locator(".axt button").nth(4).click();
+    check("上部が壊れたら以前の上部", [await c.page.locator(".axh").count(), await c.page.getByText("👥 見本チーム").count()], [0, 1]);
+    check("下のタブは新しいまま", await c.page.locator(".axt").count(), 1);
+    await c.close();
+  },
+
+  // 調合電卓。新旧の画面で、水・薬量・混ぜる順番が同じになること
+  async calc() {
+    const nums = {};
+    await Promise.all(["new", "old"].map(async ui => {
+      const isNew = ui === "new";
+      const a = await openApp({ storage: { ...SAMPLE, "tankmix:workui": ui } });
+      await a.page.getByLabel("総量(L)").fill("10");
+      await a.btn(isNew ? "前回と同じ薬液を読み込む" : "↩ 前回と同じ薬液").click();
+      const text = async () => (await a.page.locator("main").innerText()).replace(/\s+/g, "");
+      const t1 = await text();
+      check(ui + " 総量10L・8倍と16倍", ["8.125L", "8,125mL", "1,250mL", "625mL"].filter(n => !t1.includes(n)), []);
+      const order = (await a.page.locator("main ol li").allInnerTexts()).map(x => (x.match(/見本剤./) || ["水"])[0]);
+      nums[ui] = order;
+      await a.seg(isNew ? "面積から出す" : "面積から計算");
+      if (isNew) {
+        await a.page.getByLabel("散布面積(a)").fill("50");
+        await a.page.getByLabel("10aあたり(L)").fill("0.8");
+      } else {
+        await a.page.getByLabel("散布面積").fill("50");
+        await a.page.getByLabel("10aあたり散布量").fill("0.8");
+      }
+      const t2 = await text();
+      check(ui + " 50a・0.8L/10a", ["4L", "3.25L", "500mL", "250mL"].filter(n => !t2.includes(n)), []);
+      const ratio = isNew ? a.page.getByLabel("希釈倍率(倍)").first() : a.page.getByPlaceholder("倍率").first();
+      const dose = isNew ? a.page.getByLabel("10aあたり(mL)").first() : a.page.getByPlaceholder("10aあたり").first();
+      check(ui + " 10aあたりの薬量", await dose.inputValue(), "100");
+      await dose.fill("50");
+      check(ui + " 薬量から倍率を出し直す", await ratio.inputValue(), "16");
+      await ratio.fill("8");
+      check(ui + " 倍率から薬量を出し直す", await dose.inputValue(), "100");
+      check(ui + " calc 画面のエラー", a.errors, []);
+      await a.close();
+    }));
+    check("混ぜる順番が新旧で同じ", nums.new, nums.old);
+    check("順番に薬剤が入っている", nums.new.length, 4);
+
+    const a = await openApp({ touch: true, storage: dayStorage(FIELDS, { reported: 0 }) });
+    const main = async () => (await a.page.locator("main").innerText()).replace(/\s+/g, "");
+    await a.btn(/の薬剤を使う/).click();
+    check("この日の薬剤が入る", [await a.page.getByLabel("薬剤名").inputValue(), await a.page.getByLabel("希釈倍率(倍)").inputValue()], ["見本剤A", "8"]);
+    check("同じと分かる", (await main()).includes("の薬剤と同じです"), true);
+    check("1つだけなら外せない", await a.btn("薬剤1を外す").count(), 0);
+    check("薬剤名の候補", await a.page.getByLabel("薬剤名").evaluate(el => [...el.list.options].map(o => o.value)), ["見本剤A", "見本剤B"]);
+    const total = a.page.getByLabel("総量(L)");
+    await total.fill("");
+    await total.pressSequentially("0。8");
+    check("0。8 は 0.8", [await total.inputValue(), (await main()).includes("全量0.8L")], ["0.8", true]);
+    await total.fill("１０");
+
+    // 薬剤を4つにして、「外す」を素早く2回押す
+    for (const pick of ["見本剤B", null, null]) {
+      await a.btn("薬剤を追加").click();
+      if (pick) await a.page.locator("dialog[open] .ax-pick", { hasText: pick }).click(); else await a.btn("手入力で追加").click();
+      await a.page.waitForTimeout(500);
+    }
+    check("登録薬剤から足した薬剤", await a.page.getByLabel("薬剤名").nth(1).inputValue(), "見本剤B");
+    const off = a.btn("薬剤2を外す");
+    await off.scrollIntoViewIfNeeded();
+    const box = await off.boundingBox();
+    for (const wait of [150, 100]) { await a.page.mouse.click(box.x + 20, box.y + 20); await a.page.waitForTimeout(wait); }
+    check("素早く2回押しても1つだけ外れる", await a.page.getByLabel("薬剤名").count(), 3);
+    await a.btn("薬剤3を外す").click();
+    await a.page.waitForTimeout(700);
+    await a.page.getByLabel("薬剤名").nth(1).fill("見本顆粒水和剤");
+    await a.page.getByLabel("希釈倍率(倍)").nth(1).fill("16");
+    check("名前から剤型を決め、g で出す", (await main()).includes("625g"), true);
+
+    // 使用液量の範囲と警告
+    for (const [i, lo, hi] of [[0, "0.8", "1.6"], [1, "2", "3"]]) {
+      await a.btn("使用液量の範囲を入れる").click();
+      await a.page.getByLabel("下限").nth(i).fill(lo);
+      await a.page.getByLabel("上限").nth(i).fill(hi);
+    }
+    check("混用できないと出る", (await main()).includes("1回の散布では混用できません"), true);
+    await a.page.getByLabel("下限").nth(1).fill("");
+    await a.page.getByLabel("上限").nth(1).fill("");
+    check("空にしても欄は閉じない", await a.page.getByLabel("下限").count(), 2);
+    await a.page.getByLabel("下限").nth(1).fill("1");
+    await a.page.getByLabel("上限").nth(1).fill("1.2");
+    check("使える投下量", (await main()).includes("使える投下量1〜1.2L/10a"), true);
+    await a.page.getByLabel("希釈倍率(倍)").nth(1).fill("1");
+    check("濃すぎると出る", [(await main()).includes("濃すぎます"), (await main()).includes("水—L")], [true, true]);
+    check("ラベル優先の注意が出る", (await main()).includes("必ず各薬剤のラベル・メーカーの指示を優先"), true);
+    check("calc(指)画面のエラー", a.errors, []);
+    await a.close();
+
+    await Promise.all([320, 390, 1024].map(async width => {
+      const b = await openApp({ width, storage: dayStorage(FIELDS, { reported: 0 }) });
+      check(width + "px 電卓", await audit(b.page), []);
+      await b.btn("前回と同じ薬液を読み込む").click();
+      await b.seg("面積から出す");
+      await b.page.getByLabel("散布面積(a)").fill("1234.5");
+      await b.page.getByLabel("10aあたり(L)").fill("100");
+      await b.btn("使用液量の範囲を入れる").click();
+      await b.page.getByLabel("薬剤名").first().fill("とても長い名前の見本顆粒水和剤とても長い名前");
+      check(width + "px 電卓(大きな量と長い名前)", await audit(b.page), []);
+      if (process.env.UITEST_SHOTS) await b.page.screenshot({ path: path.join(process.env.UITEST_SHOTS, width + "-calc.png") });
+      await b.close();
+    }));
+  },
+
+  // 登録薬剤と、登録番号での検索
+  async chem() {
+    const DB = [{ n: 90001, nm: "見本剤Ｃフロアブル", u: "fungicide", f: "wp", ig: "見本成分" }, { n: 90002, nm: "見本剤A", u: "fungicide", f: "sc", ig: "別の成分" },
+      ...Array.from({ length: 230 }, (_, i) => ({ n: 91000 + i, nm: "多数剤" + i, u: "other", f: "sc", ig: "" }))];
+    const list = async a => (await a.read("tankmix:chemmaster")).map(c => c.name);
+    await Promise.all([320, 390].map(async width => {
+      const a = await openApp({ width, touch: true });
+      const shot = n => process.env.UITEST_SHOTS && a.page.screenshot({ path: path.join(process.env.UITEST_SHOTS, width + "-" + n + ".png") });
+      await a.seg("登録薬剤");
+      check(width + "px 登録薬剤", await audit(a.page), []);
+      await a.btn("登録番号・名称で探す").click();
+      await a.page.getByText("農薬データが取り込まれていません").waitFor();
+      check("未取り込みでも出典が出る", await a.page.getByText("出典: 独立行政法人").count(), 1);
+      await a.btn("閉じる").click();
+      await a.page.evaluate(db => chemDbPutRecord({ data: db, count: db.length, savedAt: "2026-12-01" }).then(resetChemDbCache), DB);
+      await a.btn("登録番号・名称で探す").click();
+      const q = a.page.getByLabel("登録番号・農薬名・成分名");
+      await a.page.getByText("探したい言葉を入れてください").waitFor();
+      check("検索の欄にすぐ打てる", await q.evaluate(el => el === document.activeElement), true);
+      await q.fill("多数剤");
+      check("多いときは200件まで", [await a.page.locator("dialog[open] .ax-list li").count(), await a.page.getByText("200件以上").count()], [200, 1]);
+      await q.fill("90001");
+      await a.page.waitForTimeout(400);
+      check(width + "px 検索", await audit(a.page), []);
+      await shot("search");
+      await a.btn("見本剤Ｃフロアブルを登録").click();
+      check("登録済みに変わる", await a.page.locator("dialog[open] .ax-added").count(), 1);
+      await q.fill("見本成分");
+      check("成分名は初めは探さない", await a.page.locator("dialog[open] .ax-list li").count(), 0);
+      await a.page.getByLabel("成分名", { exact: true }).check();
+      check("成分名でも探せる", await a.page.locator("dialog[open] .ax-list li").count(), 1);
+      await a.btn("閉じる").click();
+      const added = (await a.read("tankmix:chemmaster")).find(c => c.name === "見本剤Ｃフロアブル");
+      check("名前に合わせた剤型で登録", added && added.form, "sc");
+
+      await a.btn("手で入れて登録").click();
+      await a.page.getByLabel("薬剤名", { exact: true }).fill("見本剤D");
+      await a.page.getByLabel("種類").selectOption("insecticide");
+      await a.page.getByLabel("総使用回数の上限(回)").fill("２");
+      check(width + "px 手で入れる欄", await audit(a.page), []);
+      await a.btn("登録する").click();
+      const d = (await a.read("tankmix:chemmaster")).find(c => c.name === "見本剤D");
+      check("手で登録", [d.use, Number(d.maxUse), await a.page.getByLabel("薬剤名", { exact: true }).inputValue()], ["insecticide", 2, ""]);
+
+      const row = n => a.page.locator(".ax-line", { hasText: n });
+      await row("見本剤D").click();
+      await a.page.locator("dialog[open]").getByLabel("総使用回数の上限(回)").fill("4");
+      await a.page.waitForTimeout(500);
+      check(width + "px 編集", await audit(a.page), []);
+      await shot("edit");
+      await a.btn("保存").click();
+      check("編集した上限", Number((await a.read("tankmix:chemmaster")).find(c => c.name === "見本剤D").maxUse), 4);
+      await a.page.waitForTimeout(500);
+      const before = await list(a);
+      for (const answer of ["やめる", "削除する"]) {
+        await row("見本剤D").click();
+        await a.btn("この薬剤を削除").click();
+        await a.btn(answer).click();
+        await a.page.waitForTimeout(500);
+        check("削除の確認で「" + answer + "」", await list(a), answer === "やめる" ? before : before.filter(n => n !== "見本剤D"));
+      }
+      check("chem 画面のエラー", a.errors, []);
+      await a.close();
+    }));
+
+    // 数が多いときの絞り込み。選ぶ画面でも使える
+    const many = Array.from({ length: 60 }, (_, i) => ({ name: "薬" + i + "号", use: i % 2 ? "insecticide" : "fungicide", form: "sc" }));
+    const b = await openApp({ touch: true, storage: { ...SAMPLE, "tankmix:chemmaster": JSON.stringify(many), "tankmix:calcview": '"chem"' } });
+    check("前に開いていた側を覚える", await b.page.getByText("60件").count(), 1);
+    await b.page.getByLabel("薬剤名で絞り込む").fill("59");
+    check("一覧の絞り込み", await b.page.locator(".ax-line").count(), 1);
+    await b.seg("調合電卓");
+    await b.btn("薬剤を追加").click();
+    await b.page.getByLabel("薬剤名・種類で絞り込む").fill("薬58号");
+    check("選ぶ画面の絞り込み", await b.page.locator("dialog[open] .ax-pick").count(), 1);
+    await b.page.locator("dialog[open] .ax-pick").click();
+    await b.page.waitForTimeout(500);
+    await b.btn("薬剤を追加").click();
+    check("次に開くと絞り込みは空", await b.page.locator("dialog[open] .ax-pick").count(), 60);
+    await b.close();
+  },
+
   // 5つのタブで主な操作を1回ずつ
   async tabs() {
     const a = await openApp();
     await a.tab("薬剤登録");
     await a.page.getByLabel("総量(L)").fill("20");
     check("調合電卓の総量", await a.page.getByLabel("総量(L)").inputValue(), "20");
-    await a.btn("登録薬剤").click();
+    await a.seg("登録薬剤");
     check("登録薬剤が並ぶ", await a.page.getByText("見本剤A").first().isVisible(), true);
     await a.tab("圃場登録");
     await a.page.locator(".leaflet-container").first().waitFor();
@@ -444,7 +685,7 @@ const TESTS = {
       const opened = await a.page.locator(".app-tabbar").waitFor({ timeout: 5000 }).then(() => true, () => false);
       check(label + ": 開く", opened, true);
       if (opened) {
-        check(label + ": 版", (await a.page.locator("body").innerText()).match(/v9\.\d+/)?.[0], want);
+        check(label + ": 版", await a.page.evaluate("APP_VERSION"), want);
         check(label + ": 記録が残る", (await a.read("tankmix:works")).map(w => [w.id, w.sprayedL]), [["ui-w1", 4.3]]);
       }
       const mixed = await a.page.evaluate(async () => {
