@@ -2175,7 +2175,7 @@ eq("版数 app.js と sw.js が一致", swVer, t.APP_VERSION);
 // 同じ文字列がよそにあるだけで通ってしまうため、SettingsTab の中身だけを
 // 切り出して二重に確認する(前ラウンドの欠陥を踏まえて)。
 {
-  const settingsStart = src.indexOf("function SettingsTab(p) {");
+  const settingsStart = src.indexOf("function SettingsTabOld(p) {");
   const settingsEnd = src.indexOf("function DrawBarFull(p) {");
   eq("SettingsTabの開始位置が見つかる", settingsStart >= 0, true);
   eq("SettingsTabの終端(次の関数)が見つかる", settingsEnd > settingsStart, true);
