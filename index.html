@@ -130,6 +130,8 @@
     .rec-table [data-label="記録者"] { min-width: 4.4em !important; }
     .rec-table [data-label="備考"] { overflow-wrap: anywhere; min-width: 7em !important; }
     .rec-table td div { white-space: normal !important; }
+    .rec-table td div span { white-space: nowrap; } /* 「8倍」を途中で折らない */
+    .rec-table [data-label="記録者"] { word-break: keep-all; overflow-wrap: anywhere; } /* 姓と名の間で折る */
     body { background: #fff; }
     .print-only { display: block !important; }
     /* 防除記録の表は画面では横に流すが、紙には全部の列を載せる(v9.51) */
