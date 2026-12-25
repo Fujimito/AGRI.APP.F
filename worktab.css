@@ -209,3 +209,5 @@
 .ax-guide + .ax-guide { padding-top: 12px; border-top: 1px solid #E6ECE2; }
 .ax-ul { margin: 0 0 12px; padding-left: 20px !important; font-size: 15px; line-height: 1.7; overflow-wrap: anywhere; }
 .ax-center { text-align: center; }
+.ax-head > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.ax-head > .ax-chev { flex: none; }

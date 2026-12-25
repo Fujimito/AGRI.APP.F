@@ -6292,18 +6292,42 @@ function useDoubleTap() {
   };
 }
 
+// 画面を閉じた押下のすぐあと、同じ場所への押下を受けない。素早く2回押すと、後ろのボタンに当たるため
+function swallowSecondTap() {
+  const e = window.event;
+  if (!e || e.type !== "click" || !e.detail) return;
+  // キーボードで閉じたときは関係ない
+  const { clientX: x, clientY: y } = e;
+  const stop = (k) => {
+    if (k !== e && k.detail > 0 && Math.hypot(k.clientX - x, k.clientY - y) < 30) {
+      k.stopPropagation();
+      k.preventDefault();
+    }
+  };
+  document.addEventListener("click", stop, true);
+  setTimeout(() => document.removeEventListener("click", stop, true), 600);
+}
+
 // 消す前の確認。戻り値は [画面に置く要素, 尋ねる関数]
 function useAxAsk() {
   const [q, setQ] = useState(null);
   const [open, setOpen] = useState(false);
   const AX = window.Astryx;
+  const since = useRef(0);
   const ask = (title, text, label, run) => {
+    since.current = performance.now();
     setQ({ title, text, label, run });
     setOpen(true);
   };
   return [React.createElement(AX.AlertDialog, { isOpen: open, onOpenChange: (o) => {
-    if (!o) setOpen(false);
+    if (!o) {
+      swallowSecondTap();
+      setOpen(false);
+    }
   }, title: q ? q.title : "", description: q ? q.text : "", actionLabel: q ? q.label : "", cancelLabel: "やめる", onAction: () => {
+    if (performance.now() - since.current < 600) return;
+    // 開くボタンの2回押しで、読む前に実行しない
+    swallowSecondTap();
     setOpen(false);
     q.run();
   } }), ask];
@@ -6655,6 +6679,7 @@ function AxEraseSheet({ isOpen, onClose, onErase }) {
   const AX = window.Astryx;
   const [word, setWord] = useState("");
   const close = () => {
+    swallowSecondTap();
     setWord("");
     onClose();
   };
@@ -6665,11 +6690,10 @@ function AxEraseSheet({ isOpen, onClose, onErase }) {
 
 function AxSettingsTab(p) {
   const AX = window.Astryx;
-  const { openSec, toggleSec, adv, setAdv, chemDbStatus } = p.view;
+  const { openSec, toggleSec, adv, setAdv, chemDbStatus, newCrop: crop, setNewCrop: setCrop } = p.view;
   const N = SETTINGS_NOTE;
   const [askNode, ask] = useAxAsk();
   const isDoubleTap = useDoubleTap();
-  const [crop, setCrop] = useState("");
   const [showKey, setShowKey] = useState(false);
   const [openVer, setOpenVer] = useState({});
   const [erasing, setErasing] = useState(false);
@@ -6685,7 +6709,7 @@ function AxSettingsTab(p) {
     p.addCrop(crop.trim());
     setCrop("");
   };
-  return React.createElement(AxShell, { className: "ax" }, askNode, React.createElement(AxEraseSheet, { isOpen: erasing, onClose: () => setErasing(false), onErase: () => p.eraseAllData({ asked: true }) }), group("基本", fold("team", "共有とチーム", [p.recorder.trim() || "記録者 未設定", p.teamCode.trim() ? "チーム " + p.teamCode.trim() : "チーム未設定", !p.shareOn && "共有オフ"].filter(Boolean).join(" ・ "), () => React.createElement(React.Fragment, null, adv && React.createElement("div", { className: "ax-part" }, React.createElement("h3", null, "共有の入切"), React.createElement("p", null, "今は", React.createElement("b", null, p.shareOn ? "共有オン" : "共有オフ"), "です。"), React.createElement(AX.Button, { width: "100%", label: p.shareOn ? "共有をオフにする" : "共有をオンにする", onClick: () => p.setShareOn(!p.shareOn) }), note(N.share)), React.createElement("div", { className: "ax-part" }, React.createElement("h3", null, "記録者とチーム"), React.createElement(AX.TextInput, { label: "記録者名", width: "100%", placeholder: "例:藤本", value: p.recorder, onChange: (t) => p.setRecorder(t) }), React.createElement(AX.TextInput, { label: "チームコード(共有用)", width: "100%", autoCapitalize: "off", placeholder: "推測されにくい英数字(12文字以上を推奨)", value: p.teamCode, onChange: (t) => p.setTeamCode(t) }), teamChanged && React.createElement("div", { className: "ax-warn", role: "status" }, teamChangedText(p.teamCodeAtLoad)), note(N.team))))), adv && group("データのやりとり", fold("send", "同期と送り直し", "自動取得 " + PULL_SEC_LABELS[p.pullSec], () => React.createElement(React.Fragment, null, React.createElement(AX.Button, { width: "100%", label: "接続テスト", onClick: () => p.testConnection() }), React.createElement("div", { className: "ax-part" }, React.createElement("h3", null, "圃場・薬剤の同期"), React.createElement(AX.Button, { width: "100%", label: "今すぐ同期する", isDisabled: p.syncing, onClick: () => p.syncShared() }), React.createElement(AxSelect, { label: "自動取得の間隔(作業タブ・地図タブを開いている間)", value: String(p.pullSec), onChange: p.setPullSec, options: PULL_SEC_CHOICES.map((x) => [String(x), PULL_SEC_LABELS[x]]) }), note(N.pull), note(N.sync)), React.createElement("div", { className: "ax-part" }, React.createElement("h3", null, "作業データの送り直し"), React.createElement(AX.Button, { width: "100%", label: "作業予定を送り直す", isDisabled: p.syncing, onClick: () => p.pushPlan() }), React.createElement(AX.Button, { width: "100%", label: "実績を送り直す", isDisabled: p.syncing, onClick: () => p.pushResults() }), note(N.resend), note(N.privacy))))), group("記録・表示", React.createElement(React.Fragment, null, fold("unit", "表示単位", unit(AREA_UNITS, p.areaUnitKey) + " ・ " + unit(VOL_UNITS, p.volUnitKey), () => React.createElement(React.Fragment, null, React.createElement(AxSelect, { label: "面積の単位", value: p.areaUnitKey, onChange: p.setAreaUnitKey, options: AREA_UNITS.map((u) => [u.key, u.label]) }), React.createElement(AxSelect, { label: "薬量・液量の単位", value: p.volUnitKey, onChange: p.setVolUnitKey, options: VOL_UNITS.map((u) => [u.key, u.label]) }), note(N.unit))), fold("workui", "画面の新旧", "新しい画面", () => React.createElement(React.Fragment, null, React.createElement(AxSelect, { label: "使う画面", value: "new", onChange: (x) => {
+  return React.createElement(AxShell, { className: "ax" }, askNode, React.createElement(AxEraseSheet, { isOpen: erasing, onClose: () => setErasing(false), onErase: () => p.eraseAllData({ asked: true }) }), group("基本", fold("team", "共有とチーム", [p.recorder.trim() || "記録者 未設定", p.teamCode.trim() ? "チーム " + p.teamCode.trim() : "チーム未設定", !p.shareOn && "共有オフ"].filter(Boolean).join(" ・ "), () => React.createElement(React.Fragment, null, adv && React.createElement("div", { className: "ax-part" }, React.createElement("h3", null, "共有の入切"), React.createElement("p", null, "今は", React.createElement("b", null, p.shareOn ? "共有オン" : "共有オフ"), "です。"), React.createElement(AX.Button, { width: "100%", label: p.shareOn ? "共有をオフにする" : "共有をオンにする", onClick: () => p.setShareOn(!p.shareOn) }), note(N.shareWhere), note(N.share)), React.createElement("div", { className: "ax-part" }, React.createElement("h3", null, "記録者とチーム"), React.createElement(AX.TextInput, { label: "記録者名", width: "100%", placeholder: "例:藤本", value: p.recorder, onChange: (t) => p.setRecorder(t) }), React.createElement(AX.TextInput, { label: "チームコード(共有用)", width: "100%", autoCapitalize: "off", placeholder: "推測されにくい英数字(12文字以上を推奨)", value: p.teamCode, onChange: (t) => p.setTeamCode(t) }), teamChanged && React.createElement("div", { className: "ax-warn", role: "status" }, teamChangedText(p.teamCodeAtLoad)), note(N.team))))), adv && group("データのやりとり", fold("send", "同期と送り直し", "自動取得 " + PULL_SEC_LABELS[p.pullSec], () => React.createElement(React.Fragment, null, React.createElement(AX.Button, { width: "100%", label: "接続テスト", onClick: () => p.testConnection() }), React.createElement("div", { className: "ax-part" }, React.createElement("h3", null, "圃場・薬剤の同期"), React.createElement(AX.Button, { width: "100%", label: "今すぐ同期する", isDisabled: p.syncing, onClick: () => p.syncShared() }), React.createElement(AxSelect, { label: "自動取得の間隔(作業タブ・地図タブを開いている間)", value: String(p.pullSec), onChange: p.setPullSec, options: PULL_SEC_CHOICES.map((x) => [String(x), PULL_SEC_LABELS[x]]) }), note(N.pull), note(N.sync)), React.createElement("div", { className: "ax-part" }, React.createElement("h3", null, "作業データの送り直し"), React.createElement(AX.Button, { width: "100%", label: "作業予定を送り直す", isDisabled: p.syncing, onClick: () => p.pushPlan() }), React.createElement(AX.Button, { width: "100%", label: "実績を送り直す", isDisabled: p.syncing, onClick: () => p.pushResults() }), note(N.resend), note(N.privacy))))), group("記録・表示", React.createElement(React.Fragment, null, fold("unit", "表示単位", unit(AREA_UNITS, p.areaUnitKey) + " ・ " + unit(VOL_UNITS, p.volUnitKey), () => React.createElement(React.Fragment, null, React.createElement(AxSelect, { label: "面積の単位", value: p.areaUnitKey, onChange: p.setAreaUnitKey, options: AREA_UNITS.map((u) => [u.key, u.label]) }), React.createElement(AxSelect, { label: "薬量・液量の単位", value: p.volUnitKey, onChange: p.setVolUnitKey, options: VOL_UNITS.map((u) => [u.key, u.label]) }), note(N.unit))), fold("workui", "画面の新旧", "新しい画面", () => React.createElement(React.Fragment, null, React.createElement(AxSelect, { label: "使う画面", value: "new", onChange: (x) => {
     saveWorkUi(x);
     p.redraw((n) => n + 1);
   }, options: [["new", "新しい画面"], ["old", "以前の画面"]] }), note(N.workui))), fold("crop", "作物マスタ(圃場登録時に選べる作物)", p.crops.length ? p.crops.length + "件" : "未登録", () => React.createElement(React.Fragment, null, React.createElement("div", { className: "ax-row end" }, React.createElement(AX.TextInput, { label: "作物名を追加", width: "100%", placeholder: "例:キャベツ", value: crop, onChange: (t) => setCrop(t), onKeyDown: (e) => {
@@ -11218,6 +11242,7 @@ const SETTINGS_ASK = {
   erase: "この端末に保存されているデータ(圃場・作業記録・APIキーなど)をすべて消去します。\n送信済みの記録はSupabaseのデータベース(とスプレッドシートの写し)に残ります。\nこの操作は取り消せません。よろしいですか？"
 };
 const SETTINGS_NOTE = {
+  shareWhere: "画面右上の表示からも切り替えられます。",
   share: "オフにすると、この端末は送りも受け取りもしません。記録は今までどおり端末に残り、オンに戻すと圃場と薬剤は自動で送られます(作業予定と実績は作業タブのボタンで送ってください)。アプリを閉じてもこの設定は残ります(常時つないでいる接続は無く、送るときだけ通信しているため、閉じても切断は起きません)。",
   team: "チームコードは、一緒に作業する端末で同じ文字列にします。大文字と小文字は区別されます。",
   pull: "短くするほど、他の端末の予定や進捗が早く手元に出ます。そのぶん通信の回数は増えます(変わりがなければ中身はほとんど流れません)。まずは30秒で使ってみて、遅ければ短くしてください。画面を裏に回している間と、調合・設定タブを開いている間は取りに行きません。",
@@ -11844,6 +11869,7 @@ const APP_HISTORY = [{
 
 // 設定タブ。開いている欄は、画面の新旧を切り替えても残す(v9.67)
 function SettingsTab(p) {
+  const [newCrop, setNewCrop] = useState("");
   const [openSec, setOpenSec] = useState({});
   // 上部の「チームの設定を開く」から来たとき
   useEffect(() => {
@@ -11881,7 +11907,9 @@ function SettingsTab(p) {
       toggleSec,
       adv,
       setAdv,
-      chemDbStatus
+      chemDbStatus,
+      newCrop,
+      setNewCrop
     }
   };
   return pickUi(React.createElement(AxSettingsTab, props), React.createElement(SettingsTabOld, props));
@@ -11892,9 +11920,10 @@ function SettingsTabOld(p) {
     toggleSec,
     adv,
     setAdv,
-    chemDbStatus
+    chemDbStatus,
+    newCrop,
+    setNewCrop
   } = p.view;
-  const [newCrop, setNewCrop] = useState("");
   // APIキーは肩越しに見られると悪用されるので、既定では伏せて表示する。
   // 打ち間違いの確認ができないと困るので、目のボタンで一時的に出せるようにする。
   const [showKey, setShowKey] = useState(false);
@@ -11943,7 +11972,7 @@ function SettingsTabOld(p) {
       fontSize: 12,
       color: "#5b6b60"
     }
-  }, "画面右上のボタンと同じものです"))), adv && (React.createElement("p", {
+  }, SETTINGS_NOTE.shareWhere))), adv && (React.createElement("p", {
     style: S.note
   }, SETTINGS_NOTE.share)), secHead("記録者とチーム", !adv), React.createElement("div", {
     style: {

@@ -879,7 +879,7 @@ const TESTS = {
       await openAll(a);
       check(ui + " APIキーは伏せてある", await a.page.locator('input[type="password"]').inputValue(), "UITEST-KEY-1");
       // 以前の画面の文章を1つずつ集め、新しい画面にもあるか見る
-      got[ui] = { text: flat(await a.page.locator("main").evaluate(m => m.textContent)), notes: await a.page.locator("main").evaluate(m => [...m.querySelectorAll("p, li, summary")].map(x => x.textContent)) };
+      got[ui] = { text: flat(await a.page.locator("main").evaluate(m => m.textContent)), notes: await a.page.locator("main").evaluate(m => [...m.querySelectorAll("p, li, summary, div:not(:has(*))")].map(x => x.textContent)) };
 
       // 同じ操作をして、保存される内容を比べる
       await a.page.getByLabel("記録者名").fill("見本 花子");
@@ -934,10 +934,12 @@ const TESTS = {
       await ask.waitFor({ state: "detached" }).catch(() => {});
       await b.page.waitForTimeout(300);
       check(button + " やめると変わらない", await dump(), before);
+      await b.page.waitForTimeout(400);
       await b.btn(button).click();
       await ask.waitFor();
+      await b.page.waitForTimeout(650); // 開いた直後は受けない
       if (go === "更新する") await Promise.all([b.page.waitForNavigation(), ask.getByRole("button", { name: go }).click()]);
-      else { await ask.getByRole("button", { name: go }).click(); await b.page.waitForTimeout(350); }
+      else { await ask.getByRole("button", { name: go }).click(); await b.page.waitForTimeout(700); }
     }
     check("作物の削除・圃場を戻す", [await b.read("tankmix:crops"), await b.read("tankmix:excluded")], [["麦"], []]);
     check("更新しても記録と設定が残る", [(await b.read("tankmix:fields")).length, await b.page.evaluate(() => localStorage.getItem("tankmix:gmapkey"))], [3, "UITEST-KEY-1"]);
@@ -969,6 +971,35 @@ const TESTS = {
     check("settings(確認)画面のエラー", b.errors, []);
     await b.close();
 
+    // 素早い2回押し。読む前に実行されないこと、閉じたあとの2回目が後ろのボタンに当たらないこと
+    const g = await openApp({ storage: { ...store("new"), "tankmix:teamcode": "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFGHIJ" }, width: 320 });
+    await g.tab("設定");
+    check("長いチームコードでも見出しの矢印が見える", await g.page.locator(".ax-chev").evaluateAll(x => x.every(c => c.getBoundingClientRect().right <= innerWidth)), true);
+    check("共有の入切の説明", await (async () => { await g.btn(/^共有とチーム/).click(); return (await g.page.locator("main").innerText()).includes("画面右上の表示からも切り替えられます"); })(), true);
+    await g.btn(/^作物マスタ/).click();
+    await g.page.getByLabel("作物名を追加").fill("大豆");
+    await g.btn(/^画面の新旧/).click();
+    await g.page.getByLabel("使う画面").selectOption("old");
+    check("入力途中の作物名が残る", await g.page.getByPlaceholder(/キャベツ/).inputValue(), "大豆");
+    await g.page.locator("select", { has: g.page.locator('option[value="old"]') }).selectOption("new");
+    await g.btn(/^この端末で外した圃場/).click();
+    const dlg = g.page.locator('dialog[role="alertdialog"][open]');
+    await g.btn("すべて一覧に戻す").click();
+    await dlg.waitFor();
+    await dlg.getByRole("button", { name: "一覧に戻す" }).evaluate(b => b.click());
+    check("開いた直後の押下では実行しない", [await g.read("tankmix:excluded"), await dlg.count()], [["ui-f1", "ui-none"], 1]);
+    await g.page.waitForTimeout(700);
+    const no = await dlg.getByRole("button", { name: "やめる" }).boundingBox();
+    // 「やめる」の真下に、後ろの「戻す」が来るように置く
+    await g.page.evaluate(([x, y]) => { const b = document.querySelector('[aria-label="見本1号田を戻す"]'); Object.assign(b.style, { position: "fixed", left: x - 30 + "px", top: y - 24 + "px", zIndex: 9 }); }, [no.x + no.width / 2, no.y + no.height / 2]);
+    for (const wait of [250, 100]) { await g.page.mouse.click(no.x + no.width / 2, no.y + no.height / 2); await g.page.waitForTimeout(wait); }
+    check("「やめる」の2回目が後ろのボタンに当たらない", [await g.read("tankmix:excluded"), await dlg.count()], [["ui-f1", "ui-none"], 0]);
+    await g.page.waitForTimeout(600);
+    await g.page.mouse.click(no.x + no.width / 2, no.y + no.height / 2);
+    check("時間がたてば押せる", await g.read("tankmix:excluded"), ["ui-none"]);
+    check("settings(2回押し)画面のエラー", g.errors, []);
+    await g.close();
+
     // 農薬データ。取り込み中の進み具合と、削除の確認
     const c = await openApp({ storage: store("new") });
     await c.page.evaluate(() => {
@@ -981,6 +1012,7 @@ const TESTS = {
     await c.btn(/^農薬データ/).click();
     await c.btn("農薬データを取り込む").click();
     await c.btn("取り込んだデータを削除").click();
+    await c.page.waitForTimeout(700);
     await c.page.locator('dialog[role="alertdialog"][open]').getByRole("button", { name: "削除する" }).click();
     check("取り込みと削除を呼ぶ", await c.page.evaluate(() => window.calls), ["import", true]);
     await c.page.evaluate(() => { window.busy = true; });
