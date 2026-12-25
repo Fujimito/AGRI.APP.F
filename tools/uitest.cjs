@@ -755,6 +755,26 @@ const TESTS = {
     check("records Supabase へ通信していない(記録)", (await b.read("tankmix:works")).every(w => w.synced), true);
     await b.close();
 
+    // 紙。画面の高さで切れて1ページ目しか出ない不具合があった(v9.65 まで)。作業タブと、新旧の両方で確かめる
+    await Promise.all([["new", "防除記録"], ["old", "防除記録"], ["new", "作業予定"], ["old", "作業予定"]].map(async ([ui, tab]) => {
+      const d = await openApp({ storage: { ...store(60, { "tankmix:workui": ui }), "tankmix:works": JSON.stringify(works(60).map(w => ({ ...w, workDate: TODAY, reportDate: TODAY }))) } });
+      await d.tab(tab);
+      await d.page.evaluate(() => { window.print = () => {}; });
+      if (tab === "防除記録") await d.btn("印刷").click();
+      await d.page.waitForTimeout(300);
+      await d.page.emulateMedia({ media: "print" });
+      await d.page.setViewportSize({ width: 718, height: 1000 }); // A4縦から余白10mmずつを引いた幅
+      const got = await d.page.evaluate(() => {
+        const rows = [...document.querySelectorAll(".rec-table tbody tr, #print-area .print-only > div")].filter(x => x.checkVisibility() && x.innerText.includes("号田"));
+        const clip = [...document.querySelectorAll("html, body, .app-shell, main")].filter(x => getComputedStyle(x).overflowY !== "visible" || x.getBoundingClientRect().bottom + 1 < rows[rows.length - 1].getBoundingClientRect().bottom).length;
+        return [rows.length, clip, rows.filter(x => x.getBoundingClientRect().right > innerWidth + 1).length];
+      });
+      check(ui + " " + tab + "の紙に60件すべて載り、切れず、右にはみ出さない", got, [60, 0, 0]);
+      const pdf = await d.page.pdf({ format: "A4", margin: { top: "10mm", bottom: "10mm", left: "10mm", right: "10mm" } });
+      check(ui + " " + tab + "の紙が2ページ以上", (pdf.toString("latin1").match(/\/Type \/Page\b/g) || []).length > 1, true);
+      await d.close();
+    }));
+
     // 幅と、押せる部分の大きさ
     await Promise.all([320, 390, 1024].map(async width => {
       const c = await open({ width, touch: width < 760, storage: store(200) });

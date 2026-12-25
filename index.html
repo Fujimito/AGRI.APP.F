@@ -115,6 +115,21 @@
   }
   @media print {
     .no-print, nav { display: none !important; }
+    /* 画面の高さで切り取る指定(.app-shell)が紙にも効くと、1ページ目しか印刷されない(v9.66 で修正) */
+    html, body, .app-shell, .app-shell > main { display: block !important; height: auto !important; max-height: none !important; overflow: visible !important; }
+    /* 表の1行がページの境目で切れないようにし、見出しは各ページに出す */
+    .rec-table thead { display: table-header-group; }
+    .rec-table tr { break-inside: avoid; }
+    /* 縦向きのA4でも、備考まで紙の幅に収める。長い薬剤名は折り返す */
+    .app-shell > main { max-width: none !important; padding: 0 !important; }
+    .rec-table th, .rec-table td { white-space: normal !important; min-width: 0 !important; padding: 4px 5px !important; }
+    .rec-table th { line-height: 1.3; }
+    .rec-table [data-label="散布日"] { white-space: nowrap !important; }
+    .rec-table [data-label="圃場"] { min-width: 7em !important; }
+    .rec-table [data-label="作物"] { min-width: 3.4em !important; }
+    .rec-table [data-label="記録者"] { min-width: 4.4em !important; }
+    .rec-table [data-label="備考"] { overflow-wrap: anywhere; min-width: 7em !important; }
+    .rec-table td div { white-space: normal !important; }
     body { background: #fff; }
     .print-only { display: block !important; }
     /* 防除記録の表は画面では横に流すが、紙には全部の列を載せる(v9.51) */
