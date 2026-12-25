@@ -6555,9 +6555,9 @@ function AxChemSearch(p) {
 }
 
 // ───── 防除記録(v9.66) ─────
-// 幅が広い画面では表で出す。境目は設計書 4.3 の 760px
+// 幅が広い画面では表で出す。境目は、以前の画面が表になる幅(index.html の 800px)と同じ
 function useWide() {
-  const q = "(min-width: 760px)";
+  const q = "(min-width: 800px)";
   const [wide, setWide] = useState(() => window.matchMedia(q).matches);
   useEffect(() => {
     const m = window.matchMedia(q);
@@ -6569,14 +6569,16 @@ function useWide() {
 }
 
 // 印刷の直前に、全件の表を描く。ふだんは描かない(件数が多いと、絞り込むたびに重くなるため)
-function useRecordPrint(list) {
+function useRecordPrint(cond) {
   const [on, setOn] = useState(false);
   useEffect(() => {
     const ready = () => window.ReactDOM.flushSync(() => setOn(true));
     window.addEventListener("beforeprint", ready);
     return () => window.removeEventListener("beforeprint", ready);
   }, []);
-  useEffect(() => setOn(false), [list]);
+  // 片付けるのは条件が変わったときだけ。一覧はアプリの描き直しのたびに作り直されるので、それに合わせると
+  // 印刷の画面を開いている間に表が消え、紙が白紙になる
+  useEffect(() => setOn(false), [cond]);
   return [on, () => {
     window.ReactDOM.flushSync(() => setOn(true));
     window.print();
@@ -6606,24 +6608,27 @@ function AxRecordsTab(p) {
   const [open, setOpen] = useState(false);
   const [chemOpen, setChemOpen] = useState(false);
   const wide = useWide();
-  const [printing, print] = useRecordPrint(list);
+  const [printing, print] = useRecordPrint([period, v.from, v.to, field, v.chem, team].join("\n"));
   const isDoubleTap = useDoubleTap();
+  // 押したボタンが消えるときに、キーボードと読み上げの位置を移す先
+  const title = useRef(null), filter = useRef(null);
   const au = areaSuffix(p.areaUnitKey), vu = volSuffix(p.volUnitKey);
   const teams = (isRemote && v.teamList.indexOf(team) < 0 ? [team].concat(v.teamList) : v.teamList).filter((t) => t !== p.teamCode);
   const cond = [isRemote ? "チーム " + team : "この端末の記録", v.periodLabel, v.fieldName, v.chem.trim()].filter(Boolean).join(" ／ ");
   // 圃場の履歴に切り替えると中身が変わるので、先頭から見せる。2回目の押下は、入れ替わった別のボタンに当たるので受けない
-  const pickField = (e, key) => {
+  const pickField = (key, e) => {
     if (isDoubleTap(e)) return;
     v.setField(key);
     const main = document.querySelector("main");
     if (main) main.scrollTop = 0;
+    if (title.current) title.current.focus({ preventScroll: true });
   };
   const chemTable = React.createElement("table", { className: "ax-table num" }, React.createElement("thead", null, React.createElement("tr", null, React.createElement("th", null, "薬剤"), React.createElement("th", null, "回数"), React.createElement("th", null, "使用量"))), React.createElement("tbody", null, sum.chems.map((c) => {
     // 使用回数の上限は1圃場あたりの決まりなので、圃場を選んだときだけ並べる
     const limit = field ? v.limitOf(c.name) : 0;
     return React.createElement("tr", { key: c.name + "@" + c.unit, className: field && c.count >= limit ? "over" : "" }, React.createElement("td", null, c.name), React.createElement("td", null, c.count, "回", field ? " / 上限" + limit + "回" : ""), React.createElement("td", null, fmtChemAmount(c.amount, c.unit)));
   })));
-  return React.createElement(React.Fragment, null, React.createElement(AxShell, { className: "ax no-print" }, React.createElement(AX.Card, { padding: 0 }, React.createElement(AxFold, { open, onToggle: () => setOpen(!open), title: "絞り込み", sub: cond }, React.createElement(AxSelect, { label: "チーム", value: team, onChange: (x) => {
+  return React.createElement(React.Fragment, null, React.createElement(AxShell, { className: "ax no-print" }, React.createElement(AX.Card, { padding: 0 }, React.createElement("div", { ref: filter }, React.createElement(AxFold, { open, onToggle: () => setOpen(!open), title: "絞り込み", sub: cond }, React.createElement(AxSelect, { label: "チーム", value: team, onChange: (x) => {
     if (x === "__new") {
       v.setTeam("__new");
       v.setTeamInput("");
@@ -6634,7 +6639,10 @@ function AxRecordsTab(p) {
     v.setPeriod("season");
     v.setField("");
     v.setChem("");
-  } }), React.createElement(AX.Button, { variant: "primary", width: "100%", label: list.length + "件を見る", onClick: () => setOpen(false) })))), isRemote && React.createElement(AX.Banner, { status: remote.error ? "error" : "info", collapsible: false, title: remote.loading ? "「" + team + "」の記録を読み込み中です" : remote.error ? "「" + team + "」の記録を読み込めませんでした" : "「" + team + "」の記録 " + remote.works.length + "件(" + remote.at + " 読み込み)", description: remote.error || "見るだけで、この端末には保存しません。" }, !remote.loading && React.createElement("div", { className: "ax-acts" }, React.createElement(AX.Button, { width: "100%", label: "再読み込み", onClick: () => v.openTeam(team) }))), React.createElement(AX.Card, { padding: 0 }, React.createElement("div", { className: "ax-pad ax-stack" }, React.createElement("div", { className: "ax-row between" }, React.createElement("h2", null, field ? v.fieldName + " の散布履歴" : "合計"), field && React.createElement("button", { type: "button", className: "ax-text end", onClick: (e) => pickField(e, "") }, "全圃場に戻す")), React.createElement("dl", { className: "ax-nums four num" }, [["散布回数", sum.count, "件"], ["圃場数", sum.fieldCount, "圃場"], ["合計面積", dispArea(sum.areaA, p.areaUnitKey), au], ["散布量", dispVol(sum.sprayL, p.volUnitKey), vu]].map((x) => React.createElement("div", { key: x[0] }, React.createElement("dt", null, x[0]), React.createElement("dd", null, x[1], React.createElement("small", null, x[2]))))), field && sum.chems.length > 0 && React.createElement("div", null, React.createElement("h3", null, "薬剤ごとの使用回数と使用量"), chemTable), field && sum.chems.length > 0 && period !== "season" && React.createElement("p", { className: "ax-sub" }, "使用回数の上限は作期ごとの決まりです。上限と比べるときは「今シーズン」で見てください。")), !field && sum.chems.length > 0 && React.createElement(AxFold, { open: chemOpen, onToggle: () => setChemOpen(!chemOpen), title: "薬剤ごとの使用量", sub: sum.chems.length + "剤" }, chemTable)), React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, React.createElement("div", { className: "ax-row between" }, React.createElement("h2", null, "記録 ", React.createElement("span", { className: "num" }, list.length, "件")), React.createElement("div", { className: "ax-row" }, React.createElement(AX.Button, { label: "CSV", isDisabled: !list.length, onClick: v.exportCSV }), React.createElement(AX.Button, { label: "印刷", isDisabled: !list.length, onClick: print }))), list.length === 0 ? React.createElement("p", { className: "ax-sub" }, isRemote && remote.loading ? "読み込み中…" : isRemote || p.works.some((w) => w.reported) ? "この条件に合う記録はありません。" : "散布済の記録はまだありません。「作業」タブで「散布済」にすると、ここに並びます。") : wide ? recordTable(v, list.slice(0, v.shown)) : React.createElement("div", null, groupRecordDays(v, list.slice(0, v.shown)).map((d) => React.createElement("section", { key: d.date, className: "ax-day" }, React.createElement("h3", { className: "num" }, d.date ? d.date.slice(0, 4) + "年" + dateLabel(d.date) : "日付なし", " ", React.createElement("span", null, d.count, "件")), d.rows.map(({ id, key, r }) => React.createElement("div", { key: id, className: "ax-rec" }, React.createElement("div", { className: "ax-row between" }, React.createElement("button", { type: "button", className: "ax-text", "aria-label": r.field + "の履歴を見る", onClick: (e) => pickField(e, key) }, r.field), React.createElement("span", { className: "ax-qty num" }, React.createElement("b", null, r.areaA !== "" ? dispArea(r.areaA, p.areaUnitKey) : "—"), " ", au, React.createElement("b", { className: "ax-gap" }, dispVol(r.sprayL, p.volUnitKey)), " ", vu)), React.createElement("p", { className: "num" }, r.chems.length ? r.chems.map((c) => c.name + (c.ratio ? " " + c.ratio + "倍" : "")).join("、") : "薬剤の記録なし"), React.createElement("p", { className: "ax-sub" }, [r.crop, r.by, r.memo].filter(Boolean).join(" ・ "))))))), list.length > v.shown && React.createElement(AX.Button, { width: "100%", label: "もっと見る(残り " + (list.length - v.shown) + "件)", onClick: () => v.setShown(v.shown + RECORD_PAGE) })))), printing && React.createElement("div", { className: "print-only", style: { display: "none" } }, recordTotalsCard(v), React.createElement("section", { style: S.card }, recordTable(v, list))));
+  } }), React.createElement(AX.Button, { variant: "primary", width: "100%", label: list.length + "件を見る", onClick: () => {
+    setOpen(false);
+    filter.current.querySelector("button").focus();
+  } }))))), isRemote && React.createElement(AX.Banner, { status: remote.error ? "error" : "info", collapsible: false, title: remote.loading ? "「" + team + "」の記録を読み込み中です" : remote.error ? "「" + team + "」の記録を読み込めませんでした" : "「" + team + "」の記録 " + remote.works.length + "件(" + remote.at + " 読み込み)", description: remote.error || "見るだけで、この端末には保存しません。" }, !remote.loading && React.createElement("div", { className: "ax-acts" }, React.createElement(AX.Button, { width: "100%", label: "再読み込み", onClick: () => v.openTeam(team) }))), React.createElement(AX.Card, { padding: 0 }, React.createElement("div", { className: "ax-pad ax-stack" }, React.createElement("div", { className: "ax-row between" }, React.createElement("h2", { ref: title, tabIndex: -1 }, field ? v.fieldName + " の散布履歴" : "合計"), field && React.createElement("button", { type: "button", className: "ax-text end", onClick: (e) => pickField("", e) }, "全圃場に戻す")), React.createElement("dl", { className: "ax-nums four num" }, [["散布回数", sum.count, "件"], ["圃場数", sum.fieldCount, "圃場"], ["合計面積", dispArea(sum.areaA, p.areaUnitKey), au], ["散布量", dispVol(sum.sprayL, p.volUnitKey), vu]].map((x) => React.createElement("div", { key: x[0] }, React.createElement("dt", null, x[0]), React.createElement("dd", null, x[1], React.createElement("small", null, x[2]))))), field && sum.chems.length > 0 && React.createElement("div", null, React.createElement("h3", null, "薬剤ごとの使用回数と使用量"), chemTable), field && sum.chems.length > 0 && period !== "season" && React.createElement("p", { className: "ax-sub" }, "使用回数の上限は作期ごとの決まりです。上限と比べるときは「今シーズン」で見てください。")), !field && sum.chems.length > 0 && React.createElement(AxFold, { open: chemOpen, onToggle: () => setChemOpen(!chemOpen), title: "薬剤ごとの使用量", sub: sum.chems.length + "剤" }, chemTable)), React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, React.createElement("div", { className: "ax-row between" }, React.createElement("h2", null, "記録 ", React.createElement("span", { className: "num" }, list.length, "件")), React.createElement("div", { className: "ax-row" }, React.createElement(AX.Button, { label: "CSV", isDisabled: !list.length, onClick: v.exportCSV }), React.createElement(AX.Button, { label: "印刷", isDisabled: !list.length, onClick: print }))), list.length === 0 ? React.createElement("p", { className: "ax-sub" }, isRemote && remote.loading ? "読み込み中…" : isRemote || p.works.some((w) => w.reported) ? "この条件に合う記録はありません。" : "散布済の記録はまだありません。「作業」タブで「散布済」にすると、ここに並びます。") : wide ? recordTable({ ...v, setField: pickField }, list.slice(0, v.shown)) : React.createElement("div", null, groupRecordDays(v, list.slice(0, v.shown)).map((d) => React.createElement("section", { key: d.date, className: "ax-day" }, React.createElement("h3", { className: "num" }, d.date ? d.date.slice(0, 4) + "年" + dateLabel(d.date) : "日付なし", " ", React.createElement("span", null, d.count, "件")), d.rows.map(({ id, key, r }) => React.createElement("div", { key: id, className: "ax-rec" }, React.createElement("div", { className: "ax-row between" }, React.createElement("button", { type: "button", className: "ax-text", "aria-label": r.field + "の履歴を見る", onClick: (e) => pickField(key, e) }, r.field), React.createElement("span", { className: "ax-qty num" }, React.createElement("span", { className: "ax-say" }, "面積 "), React.createElement("b", null, r.areaA !== "" ? dispArea(r.areaA, p.areaUnitKey) : "—"), " ", au, React.createElement("span", { className: "ax-say" }, "、散布量 "), React.createElement("b", { className: "ax-gap" }, dispVol(r.sprayL, p.volUnitKey)), " ", vu)), React.createElement("p", { className: "num" }, r.chems.length ? r.chems.map((c) => c.name + (c.ratio ? " " + c.ratio + "倍" : "")).join("、") : "薬剤の記録なし"), React.createElement("p", { className: "ax-sub" }, [r.crop, r.by, r.memo].filter(Boolean).join(" ・ "))))))), list.length > v.shown && React.createElement(AX.Button, { width: "100%", label: "もっと見る(残り " + (list.length - v.shown) + "件)", onClick: () => v.setShown(v.shown + RECORD_PAGE) })))), printing && React.createElement("div", { className: "print-only", style: { display: "none" } }, recordTotalsCard(v), React.createElement("section", { style: S.card }, list.length ? recordTable(v, list) : "この条件に合う記録はありません。")));
 }
 
 // ═══════════════════ 防除記録タブ(v9.48) ═══════════════════
@@ -6665,8 +6673,14 @@ function useRecordsTab(p) {
     error: "",
     at: ""
   });
+  // 続けて別のチームを選んだとき、先に頼んだ方の返事が後から届いても、
+  // 今のチームの記録として出さない。最後に頼んだものだけを受ける(v9.66)
+  const askNo = useRef(0);
   const openTeam = async code => {
+    const no = ++askNo.current;
     const t = String(code || "").trim();
+    // 圃場の絞り込みはチームごとに違うので外す
+    setField("");
     if (!t || t === p.teamCode) {
       setTeam("");
       return;
@@ -6680,6 +6694,7 @@ function useRecordsTab(p) {
       at: ""
     });
     const r = await p.loadTeamRecords(t);
+    if (no !== askNo.current) return;
     if (r.error) {
       setRemote({
         team: t,
@@ -6700,10 +6715,11 @@ function useRecordsTab(p) {
     const next = rememberRecordTeam(teamList, t);
     setTeamList(next);
     save(RECORD_TEAMS_KEY, next);
-    // 圃場の絞り込みはチームごとに違うので外す
-    setField("");
   };
   const isRemote = !!team && team !== "__new";
+  // 「別のチームコードを入れる…」を選んだだけのときは、この端末の記録が出ている
+  const teamName = isRemote ? team : "";
+  useEffect(() => setField(""), [team]);
   const works = isRemote ? remote.works : p.works;
   // 別のチームの圃場はこの端末に無い。圃場IDが偶然手元の圃場と同じでも取り違えないよう、
   // 作業に付いている圃場名・作物・面積(送ったときの写し)だけを使う
@@ -6751,10 +6767,10 @@ function useRecordsTab(p) {
     return m && parseFloat(m.maxUse) > 0 ? parseFloat(m.maxUse) : CHEM_LIMIT_DEFAULT;
   };
   const periodLabel = period === "season" ? "今シーズン(" + (p.seasonStart || "—") + "〜)" : period === "month" ? "今月" : period === "custom" ? (from || "最初") + " 〜 " + (to || "今日") : "全期間";
-  const condText = ["チーム: " + (team || p.teamCode || "この端末"), periodLabel, fieldName && "圃場: " + fieldName, chem.trim() && "薬剤: " + chem.trim()].filter(Boolean).join(" ／ ");
+  const condText = ["チーム: " + (teamName || p.teamCode || "この端末"), periodLabel, fieldName && "圃場: " + fieldName, chem.trim() && "薬剤: " + chem.trim()].filter(Boolean).join(" ／ ");
   const exportCSV = () => {
     if (!list.length) return;
-    downloadText(worksToCSV(list.slice().reverse(), resolve), "防除記録_" + (team ? team + "_" : "") + today() + ".csv");
+    downloadText(worksToCSV(list.slice().reverse(), resolve), "防除記録_" + (teamName ? teamName + "_" : "") + today() + ".csv");
     p.flash && p.flash("CSVを出力しました(" + list.length + "件)");
   };
   return {
@@ -6925,7 +6941,7 @@ function recordTable(v, rows) {
       }
     }, /*#__PURE__*/React.createElement("button", {
       // 圃場名を押すと、その圃場の履歴に絞り込む
-      onClick: () => setField(recordFieldKey(w, f)),
+      onClick: e => setField(recordFieldKey(w, f), e),
       style: {
         border: "none",
         background: "transparent",

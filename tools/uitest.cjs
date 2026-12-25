@@ -775,11 +775,76 @@ const TESTS = {
       await d.close();
     }));
 
+    // 点検で見つかったこと。新旧どちらの画面でも同じに動くことを確かめる
+    await Promise.all(["new", "old"].map(async ui => {
+      const g = await open({ storage: store(6, { "tankmix:workui": ui, "tankmix:recordteams": JSON.stringify(["甲", "乙"]) }) });
+      const text = async () => (await g.page.locator("main").innerText()).replace(/\s+/g, "");
+      await hook(g);
+      const rows = () => g.page.evaluate(() => [...document.querySelectorAll(".rec-table tbody tr")].length);
+      if (ui === "new") {
+        await g.btn("印刷").click();
+        await g.page.evaluate(() => window.dispatchEvent(new Event("offline")));
+        await g.page.waitForTimeout(300);
+        check("描き直しがあっても印刷用の表が残る(紙が白紙にならない)", await rows(), 6);
+      }
+      await g.page.evaluate(w => {
+        window.done = {};
+        const real = window.RecordsTab;
+        window.RecordsTab = p => real({ ...p, loadTeamRecords: t => new Promise(ok => { window.done[t] = err => ok(err ? { error: "通信できませんでした" } : { works: w.map(x => ({ ...x, snapshot: { ...x.snapshot, name: t + "の田" } })) }); }) });
+      }, works(3));
+      await g.tab("作業予定");
+      await g.tab("防除記録");
+      if (ui === "new") await g.btn(/^絞り込み/).click();
+      const team = g.page.locator("main select").first();
+      await team.selectOption("甲");
+      await team.selectOption("乙");
+      await g.page.evaluate(() => window.done["甲"]());
+      await g.page.waitForTimeout(150);
+      check(ui + " 先に返った別チームの記録を出さない", (await text()).includes("甲の田"), false);
+      await g.page.evaluate(() => window.done["乙"]());
+      await g.page.getByText("乙の田").last().waitFor({ state: "attached" });
+      // 圃場を選んでからチームを替えると、圃場の条件は外れる
+      const field = ui === "new" ? g.page.getByLabel("圃場") : g.page.locator("main select").nth(1);
+      await field.selectOption({ index: 1 });
+      await team.selectOption("甲");
+      await g.page.waitForTimeout(100);
+      check(ui + " チームを替えると圃場の条件が外れる", (await text()).includes("の散布履歴"), false);
+      await g.page.evaluate(() => window.done["甲"](true));
+      await g.page.getByText("通信できませんでした").first().waitFor();
+      await team.selectOption("");
+      await g.page.waitForTimeout(100);
+      check(ui + " この端末の記録に戻る", (await text()).includes("見本1号田"), true);
+      await team.selectOption("__new");
+      await g.btn("CSV").click();
+      if (ui === "new") await g.btn("印刷").click();
+      check(ui + " 紙に内部の名前(__new)を出さない", await g.page.evaluate(() => document.querySelector("main").textContent.includes("チーム: __new")), false);
+      check(ui + " 点検分 画面のエラー", g.errors, []);
+      await g.close();
+    }));
+
+    // 広い画面でも、圃場名を押したら先頭から。長い薬剤名でも回数と量は折れない
+    const h = await open({ width: 1024, storage: store(200) });
+    await h.page.locator(".rec-table tbody tr button").nth(60).click();
+    check("広い画面でも先頭から", await h.page.locator("main").evaluate(el => el.scrollTop), 0);
+    await h.close();
+    const k = await open({ width: 320, touch: true, storage: { ...store(0), "tankmix:works": JSON.stringify(works(66).map(w => ({ ...w, chems: [{ ...w.chems[0], name: "とても長い名前の見本フロアブル顆粒水和剤" }] }))) } });
+    await k.btn(/薬剤ごとの使用量/).click();
+    check("回数と使用量が途中で折れない", await k.page.locator(".ax-table td:not(:first-child)").evaluateAll(x => x.filter(c => c.getBoundingClientRect().height > 60 && getComputedStyle(c).whiteSpace !== "nowrap").length), 0);
+    check("長い薬剤名ではみ出さない", await audit(k.page), []);
+    await k.btn(/^絞り込み/).click();
+    await k.page.getByLabel("薬剤名で探す").fill("無い薬剤");
+    await k.page.evaluate(() => window.dispatchEvent(new Event("beforeprint")));
+    check("0件の紙には、記録が無いことを書く", await k.page.evaluate(() => [...document.querySelectorAll(".print-only")].some(x => x.textContent.includes("この条件に合う記録はありません"))), true);
+    await k.btn("条件を戻す").click();
+    await k.btn("66件を見る").press("Enter");
+    check("絞り込みを閉じても、キーボードの位置が残る", await k.page.evaluate(() => document.activeElement.textContent.startsWith("絞り込み")), true);
+    await k.close();
+
     // 幅と、押せる部分の大きさ
-    await Promise.all([320, 390, 1024].map(async width => {
-      const c = await open({ width, touch: width < 760, storage: store(200) });
+    await Promise.all([320, 390, 768, 1024].map(async width => {
+      const c = await open({ width, touch: width < 800, storage: store(200) });
       const shot = n => process.env.UITEST_SHOTS && c.page.screenshot({ path: path.join(process.env.UITEST_SHOTS, width + "-" + n + ".png") });
-      check(width + "px 広い画面だけ表", [await c.page.locator(".ax .rec-table").count(), await c.page.locator(".ax-rec").count()], width < 760 ? [0, 100] : [1, 0]);
+      check(width + "px 広い画面だけ表", [await c.page.locator(".ax .rec-table").count(), await c.page.locator(".ax-rec").count()], width < 800 ? [0, 100] : [1, 0]);
       check(width + "px 防除記録", await audit(c.page), []);
       await shot("rec");
       await c.btn(/^絞り込み/).click();

@@ -175,6 +175,10 @@
 .ax-nums.four dd { font-size: 28px; overflow-wrap: anywhere; }
 @media (max-width: 379px) { .ax-nums.four dd { font-size: 22px; } }
 @media (min-width: 760px) { .ax-nums.four { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+.ax-table td:not(:first-child) { white-space: nowrap; }
+.ax h2[tabindex] { outline: none; }
+/* 画面には出さず、読み上げだけに使う言葉 */
+.ax-say { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .ax-table tr.over td { color: #A3281A; font-weight: 700; }
 .ax-day h3 { position: sticky; top: 0; z-index: 1; margin: 0; padding: 8px 12px; border-radius: 6px; background: #E3E9DE; font-size: 15px; }
 .ax-day h3 span { margin-left: 8px; font-weight: 500; }
@@ -182,7 +186,7 @@
 .ax-rec:last-child { border-bottom: 0; }
 .ax-rec p { overflow-wrap: anywhere; }
 .ax .ax-rec .ax-text { flex: 0 1 auto; color: #1C2B21; font-size: 17px; overflow-wrap: anywhere; }
-.ax-qty { flex: none; text-align: right; }
+.ax-qty { position: relative; flex: none; text-align: right; }
 .ax-gap { margin-left: 12px; }
 /* 幅が狭いと日付の年が欠けるので、縦に並べる */
 @media (max-width: 379px) { .ax-two.dates { grid-template-columns: minmax(0, 1fr); } }
