@@ -860,6 +860,182 @@ const TESTS = {
     await e.close();
   },
 
+  // 設定。新旧で、説明文・項目・保存される内容が同じこと。消す操作は確かめてから
+  async settings() {
+    const store = ui => ({ ...SAMPLE, "tankmix:workui": ui, "tankmix:settingsadv": "on", "tankmix:teamcode": "見本チーム-abc123", "tankmix:recorder": "見本", "tankmix:seasonstart": "2026-04-01",
+      "tankmix:gmapkey": "UITEST-KEY-1", "tankmix:crops": JSON.stringify(["水稲", "麦"]), "tankmix:excluded": JSON.stringify(["ui-f1", "ui-none"]), "tankmix:progressdiff": JSON.stringify({ ver: "v9", runs: 3, diffs: 0 }) });
+    const TITLES = [/^共有とチーム/, /^同期と送り直し/, /^表示単位/, /^作物マスタ/, /^散布タンク/, /^農薬の使用回数/, /^農薬データ/, /^この端末で外した圃場/, /^地図タブの設定/, /^アプリの更新/, /^データ管理/, /^使い方ガイド/, /^バージョン履歴/, /^画面の新旧/];
+    const openAll = async a => { for (const t of TITLES) await a.btn(t).click(); };
+    const flat = t => t.replace(/[\s🔁📋🚦💾🔄🗑⬇✓☁🚫\uFE0F]/gu, "");
+    const got = {};
+    await Promise.all(["new", "old"].map(async ui => {
+      const a = await openApp({ touch: true, storage: store(ui) });
+      const native = [];
+      a.page.on("dialog", d => { native.push(d.message()); d.dismiss().catch(() => {}); });
+      await a.tab("設定");
+      check(ui + " 閉じているときAPIキーが画面に無い", (await a.page.locator("main").innerHTML()).includes("UITEST-KEY-1"), false);
+      const heads = await a.page.locator("main button").evaluateAll(x => x.map(b => b.textContent));
+      check(ui + " 見出しがそろっている", TITLES.filter(t => !heads.some(h => t.test(h))).length, 0);
+      await openAll(a);
+      check(ui + " APIキーは伏せてある", await a.page.locator('input[type="password"]').inputValue(), "UITEST-KEY-1");
+      // 以前の画面の文章を1つずつ集め、新しい画面にもあるか見る
+      got[ui] = { text: flat(await a.page.locator("main").evaluate(m => m.textContent)), notes: await a.page.locator("main").evaluate(m => [...m.querySelectorAll("p, li, summary, div:not(:has(*))")].map(x => x.textContent)) };
+
+      // 同じ操作をして、保存される内容を比べる
+      await a.page.getByLabel("記録者名").fill("見本 花子");
+      await a.page.getByLabel(/^チームコード/).fill("べつのチーム-xyz789");
+      got[ui].warn = flat(await a.page.locator("main").evaluate(m => m.textContent)).includes("「見本チーム-abc123」から変えています");
+      await a.page.getByLabel(/^自動取得の間隔/).selectOption("60");
+      await a.page.getByLabel("面積の単位").selectOption("tan");
+      await a.page.getByLabel("薬量・液量の単位").selectOption({ index: 1 });
+      await a.page.getByPlaceholder(/作物名を追加|キャベツ/).fill("大豆");
+      await a.btn("追加").click();
+      await a.page.getByLabel("タンク容量(L)").fill("300");
+      await a.page.getByLabel("作期の開始日").fill("2026-05-01");
+      await a.page.locator('input[type="password"]').fill(" UITEST-KEY-2 ");
+      await a.btn(/キーを保存/).click();
+      await a.page.getByPlaceholder("例: 8f3a1b2c4d5e6f70").fill("map-1");
+      await a.btn(/マップIDを保存/).click();
+      await a.page.getByText(ui === "new" ? "Google" : "Google マップ", { exact: true }).last().click();
+      await a.page.locator("main").getByRole("button", { name: ui === "new" ? "見本1号田を戻す" : "戻す", exact: true }).first().click();
+      await a.btn("詳しい設定を隠す").click();
+      check(ui + " 詳しい設定が隠れる", await a.btn(/^散布タンク/).count(), 0);
+      got[ui].saved = await a.page.evaluate(() => Object.fromEntries(Object.keys(localStorage).filter(k => /crops|unit|recorder|teamcode|pullsec|tankcap|season|gmap|mapid|mapengine|excluded|settingsadv/i.test(k)).sort().map(k => [k, localStorage.getItem(k)])));
+      check(ui + " settings 画面のエラー", a.errors, []);
+      if (ui === "new") check("ブラウザ標準の確認を出さない", native, []);
+      await a.close();
+    }));
+    check("以前の画面の説明文がすべてある", got.old.notes.map(flat).filter(t => t && !got.new.text.includes(t)), []);
+    check("説明文を集められている", got.old.notes.length > 25, true);
+    check("チームを変えたときの注意", [got.new.warn, got.old.warn], [true, true]);
+    check("保存される内容が新旧で同じ", got.new.saved, got.old.saved);
+    check("保存した値", [got.new.saved["tankmix:gmapkey"], got.new.saved["tankmix:tankcap"], got.new.saved["tankmix:excluded"], got.new.saved["tankmix:crops"]], ["UITEST-KEY-2", "300", '["ui-none"]', '["水稲","麦","大豆"]']);
+
+    // 確認の画面。「やめる」で何も変わらず、進めると実行する
+    const b = await openApp({ touch: true, storage: store("new") });
+    const native = [];
+    b.page.on("dialog", d => { native.push(d.message()); d.dismiss().catch(() => {}); });
+    await b.tab("設定");
+    const dump = () => b.page.evaluate(() => JSON.stringify(Object.keys(localStorage).sort().map(k => [k, localStorage.getItem(k)])));
+    const ask = b.page.locator('dialog[role="alertdialog"][open]');
+    for (const [head, button, words, go] of [
+      [/^作物マスタ/, "水稲を削除", "登録済みの圃場", "削除する"],
+      [/^この端末で外した圃場/, "すべて一覧に戻す", "2件", "一覧に戻す"],
+      [/^アプリの更新/, "最新版に更新する", "消えません", "更新する"]
+    ]) {
+      await b.btn(head).click();
+      const before = await dump();
+      await b.btn(button).click();
+      await ask.waitFor();
+      check(button + " 確認の文", (await ask.innerText()).includes(words), true);
+      await b.page.waitForTimeout(350);
+      check(button + " 確認の大きさ", await audit(b.page), []);
+      await ask.getByRole("button", { name: "やめる" }).click();
+      await ask.waitFor({ state: "detached" }).catch(() => {});
+      await b.page.waitForTimeout(300);
+      check(button + " やめると変わらない", await dump(), before);
+      await b.page.waitForTimeout(400);
+      await b.btn(button).click();
+      await ask.waitFor();
+      await b.page.waitForTimeout(650); // 開いた直後は受けない
+      if (go === "更新する") await Promise.all([b.page.waitForNavigation(), ask.getByRole("button", { name: go }).click()]);
+      else { await ask.getByRole("button", { name: go }).click(); await b.page.waitForTimeout(700); }
+    }
+    check("作物の削除・圃場を戻す", [await b.read("tankmix:crops"), await b.read("tankmix:excluded")], [["麦"], []]);
+    check("更新しても記録と設定が残る", [(await b.read("tankmix:fields")).length, await b.page.evaluate(() => localStorage.getItem("tankmix:gmapkey"))], [3, "UITEST-KEY-1"]);
+
+    // 全消去。「消去」と入れるまで押せない
+    await b.tab("設定");
+    await b.btn(/^データ管理/).click();
+    const before = await dump();
+    const sheet = b.page.locator("dialog[open]");
+    const erase = sheet.getByRole("button", { name: "すべて消去する" });
+    await b.btn("この端末のデータをすべて消去").click();
+    await sheet.waitFor();
+    const eraseText = await sheet.innerText();
+    check("全消去の注意の文", ["APIキー", "Supabase", "取り消せません"].filter(w => !eraseText.includes(w)), []);
+    check("はじめは押せない", await erase.isDisabled(), true);
+    await sheet.getByRole("textbox").fill("削除");
+    check("違う言葉では押せない", await erase.isDisabled(), true);
+    await b.page.waitForTimeout(400);
+    check("全消去の画面の大きさ", await audit(b.page), []);
+    await sheet.getByRole("button", { name: "やめる" }).click();
+    await b.page.waitForTimeout(400);
+    check("やめると何も消えない", await dump(), before);
+    await b.btn("この端末のデータをすべて消去").click();
+    check("前に入れた言葉は残らない", await sheet.getByRole("textbox").inputValue(), "");
+    await sheet.getByRole("textbox").fill(" 消去 ");
+    await Promise.all([b.page.waitForNavigation(), erase.click()]);
+    check("すべて消える", await b.page.evaluate(() => [localStorage.getItem("tankmix:fields"), localStorage.getItem("tankmix:gmapkey"), localStorage.getItem("tankmix:crops")].filter(x => x && x !== "[]")), []);
+    check("消去・更新でブラウザ標準の確認を出さない", native, []);
+    check("settings(確認)画面のエラー", b.errors, []);
+    await b.close();
+
+    // 素早い2回押し。読む前に実行されないこと、閉じたあとの2回目が後ろのボタンに当たらないこと
+    const g = await openApp({ storage: { ...store("new"), "tankmix:teamcode": "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCDEFGHIJ" }, width: 320 });
+    await g.tab("設定");
+    check("長いチームコードでも見出しの矢印が見える", await g.page.locator(".ax-chev").evaluateAll(x => x.every(c => c.getBoundingClientRect().right <= innerWidth)), true);
+    check("共有の入切の説明", await (async () => { await g.btn(/^共有とチーム/).click(); return (await g.page.locator("main").innerText()).includes("画面右上の表示からも切り替えられます"); })(), true);
+    await g.btn(/^作物マスタ/).click();
+    await g.page.getByLabel("作物名を追加").fill("大豆");
+    await g.btn(/^画面の新旧/).click();
+    await g.page.getByLabel("使う画面").selectOption("old");
+    check("入力途中の作物名が残る", await g.page.getByPlaceholder(/キャベツ/).inputValue(), "大豆");
+    await g.page.locator("select", { has: g.page.locator('option[value="old"]') }).selectOption("new");
+    await g.btn(/^この端末で外した圃場/).click();
+    const dlg = g.page.locator('dialog[role="alertdialog"][open]');
+    await g.btn("すべて一覧に戻す").click();
+    await dlg.waitFor();
+    await dlg.getByRole("button", { name: "一覧に戻す" }).evaluate(b => b.click());
+    check("開いた直後の押下では実行しない", [await g.read("tankmix:excluded"), await dlg.count()], [["ui-f1", "ui-none"], 1]);
+    await g.page.waitForTimeout(700);
+    const no = await dlg.getByRole("button", { name: "やめる" }).boundingBox();
+    // 「やめる」の真下に、後ろの「戻す」が来るように置く
+    await g.page.evaluate(([x, y]) => { const b = document.querySelector('[aria-label="見本1号田を戻す"]'); Object.assign(b.style, { position: "fixed", left: x - 30 + "px", top: y - 24 + "px", zIndex: 9 }); }, [no.x + no.width / 2, no.y + no.height / 2]);
+    for (const wait of [250, 100]) { await g.page.mouse.click(no.x + no.width / 2, no.y + no.height / 2); await g.page.waitForTimeout(wait); }
+    check("「やめる」の2回目が後ろのボタンに当たらない", [await g.read("tankmix:excluded"), await dlg.count()], [["ui-f1", "ui-none"], 0]);
+    await g.page.waitForTimeout(600);
+    await g.page.mouse.click(no.x + no.width / 2, no.y + no.height / 2);
+    check("時間がたてば押せる", await g.read("tankmix:excluded"), ["ui-none"]);
+    check("settings(2回押し)画面のエラー", g.errors, []);
+    await g.close();
+
+    // 農薬データ。取り込み中の進み具合と、削除の確認
+    const c = await openApp({ storage: store("new") });
+    await c.page.evaluate(() => {
+      window.calls = [];
+      const real = window.SettingsTab;
+      window.SettingsTab = p => real({ ...p, chemDbInfo: { count: 6275, savedAt: "2026-08-23" }, chemDbBusy: !!window.busy, chemDbProgress: "3/5 パート", deleteChemDb: o => window.calls.push(o && o.asked), importChemDb: () => window.calls.push("import") });
+    });
+    await c.tab("設定");
+    check("閉じていても取り込みの状態が見える", (await c.btn(/^農薬データ/).innerText()).includes("6,275件・2026-08-23 取り込み"), true);
+    await c.btn(/^農薬データ/).click();
+    await c.btn("農薬データを取り込む").click();
+    await c.btn("取り込んだデータを削除").click();
+    await c.page.waitForTimeout(700);
+    await c.page.locator('dialog[role="alertdialog"][open]').getByRole("button", { name: "削除する" }).click();
+    check("取り込みと削除を呼ぶ", await c.page.evaluate(() => window.calls), ["import", true]);
+    await c.page.evaluate(() => { window.busy = true; });
+    await c.btn(/^表示単位/).click();
+    check("取り込み中の進み具合", [await c.btn(/^取り込み中… 3\/5 パート/).isDisabled(), await c.btn("取り込んだデータを削除").isDisabled()], [true, true]);
+    await c.close();
+
+    // 幅と、押せる部分の大きさ
+    await Promise.all([320, 390, 1024].map(async width => {
+      const d = await openApp({ width, touch: width < 800, storage: store("new") });
+      await d.tab("設定");
+      const shot = n => process.env.UITEST_SHOTS && d.page.screenshot({ path: path.join(process.env.UITEST_SHOTS, width + "-" + n + ".png") });
+      check(width + "px 設定 画面のエラー", d.errors, []);
+      check(width + "px 設定", await audit(d.page), []);
+      await shot("set");
+      await openAll(d);
+      check(width + "px 設定をすべて開く", await audit(d.page), []);
+      await d.page.setViewportSize({ width, height: 5200 });
+      await shot("set-all");
+      await d.close();
+    }));
+  },
+
   // 5つのタブで主な操作を1回ずつ
   async tabs() {
     const a = await openApp();
@@ -928,6 +1104,7 @@ const TESTS = {
     const v963 = appCopy("700261e"); // v9.63
     const v964 = appCopy("937cd16"); // v9.64
     const v965 = appCopy("540c527"); // v9.65
+    const v966 = appCopy("ee54fb3"); // v9.66
     const old = appCopy(OLD), cur = appCopy(), next = appCopy();
     for (const f of ["app.js", "sw.js", "index.html", "worktab.css"]) {
       const p = path.join(next, f);
@@ -940,6 +1117,8 @@ const TESTS = {
       run("次の版へ、途中で切れた", cur, next, { blocked: ["leaflet.js"] }, now),
       run("v9.63 から、更新が完了", v963, cur, {}, now),
       run("v9.63 から、途中で切れた", v963, cur, { blocked: ["astryx.css"] }, "v9.63"),
+      run("v9.66 から、更新が完了", v966, cur, {}, now),
+      run("v9.66 から、途中で切れた", v966, cur, { blocked: ["app.js"] }, "v9.66"),
       run("v9.65 から、更新が完了", v965, cur, {}, now),
       run("v9.65 から、途中で切れた", v965, cur, { blocked: ["app.js"] }, "v9.65"),
       run("v9.64 から、更新が完了", v964, cur, {}, now),

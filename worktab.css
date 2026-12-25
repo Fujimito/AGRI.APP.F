@@ -1,4 +1,4 @@
-/* 版の印(sw.js が、古いファイルの混ざりを見つけるのに使う): v9.66 */
+/* 版の印(sw.js が、古いファイルの混ざりを見つけるのに使う): v9.67 */
 /* 新しい画面(v9.64〜)の配置。部品そのものの見た目は astryx.css。
    すべて ax で始まる名前の中だけに効かせ、以前の画面には影響させない。
    決まり: 押せる部分は48px以上(主なボタン56px)、入力欄の文字16px以上、補足13px以上 */
@@ -194,3 +194,20 @@
 .ax .rec-table-wrap { margin-top: 0 !important; }
 .ax .rec-table td { vertical-align: middle !important; }
 .ax .rec-table button { min-width: 48px; min-height: 48px; }
+
+/* 設定 */
+.ax-group { display: flex; flex-direction: column; gap: 8px; }
+.ax-group > h2 { padding-left: 4px; font-size: 15px; color: #4A5A50; }
+.ax-group .ax-step:first-child { border-top: 0; }
+.ax-part { display: flex; flex-direction: column; gap: 12px; }
+.ax-part ~ .ax-part { padding-top: 16px; border-top: 1px solid #E6ECE2; }
+.ax-key { font-family: monospace !important; }
+.ax-saved { margin-left: 8px; color: #24693F; font-size: 14px; }
+.ax-diff p { margin: 0 !important; color: #4A5A50 !important; font-size: 14px !important; }
+.ax-lines, .ax dialog[role="alertdialog"] p { white-space: pre-line; }
+.ax-guide p { font-size: 15px; line-height: 1.7; }
+.ax-guide + .ax-guide { padding-top: 12px; border-top: 1px solid #E6ECE2; }
+.ax-ul { margin: 0 0 12px; padding-left: 20px !important; font-size: 15px; line-height: 1.7; overflow-wrap: anywhere; }
+.ax-center { text-align: center; }
+.ax-head > span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.ax-head > .ax-chev { flex: none; }

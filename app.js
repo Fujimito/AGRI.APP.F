@@ -15,7 +15,7 @@ const {
 
 // 表示用のアプリ版数。更新を配布するときは sw.js の CACHE_VERSION も同じ番号に上げる
 // (キャッシュが切り替わらないと、画面の版数だけ新しくなって中身が古いままになる)
-const APP_VERSION = "v9.66";
+const APP_VERSION = "v9.67";
 // 地図ラベル(LeafletのTooltipはHTML文字列として解釈されるため、
 // 圃場名・作物名に記号が含まれてもタグとして実行されないようエスケープする)
 function escapeHtml(s) {
@@ -2176,8 +2176,8 @@ function App() {
   // アプリを最新版に強制更新する。キャッシュとService Workerを破棄して読み直すため、
   // 「更新したのにスマホだけ古い画面のまま」という状態を確実に解消できる。
   // localStorage(圃場・作業記録・設定)には一切触らないのでデータは残る。
-  const forceUpdate = async () => {
-    if (!confirm("アプリを最新版に更新します。\n保存されているデータ(圃場・作業記録・設定)は消えません。\n\n電波のある場所で実行してください。よろしいですか？")) return;
+  const forceUpdate = async o => {
+    if (!(o && o.asked === true) && !confirm(SETTINGS_ASK.update)) return;
     flash("最新版を確認しています…");
     try {
       if (typeof caches !== "undefined") {
@@ -2195,14 +2195,18 @@ function App() {
   };
   // 端末のtankmix:データをすべて消去(端末譲渡・売却前などに使用)。
   // 誤タップで即実行されないよう、確認ダイアログに加えて「消去」と入力させる二段階の確認にしている
-  const eraseAllData = () => {
-    if (!confirm("この端末に保存されているデータ(圃場・作業記録・APIキーなど)をすべて消去します。\n送信済みの記録はSupabaseのデータベース(とスプレッドシートの写し)に残ります。\nこの操作は取り消せません。よろしいですか？")) return;
+  const eraseAsk = () => {
+    if (!confirm(SETTINGS_ASK.erase)) return false;
     const input = prompt("最終確認です。よろしければ下の欄に「消去」と入力してください。");
-    if (input === null) return;
+    if (input === null) return false;
     if (input.trim() !== "消去") {
       flash("入力が一致しなかったため、消去を中止しました");
-      return;
+      return false;
     }
+    return true;
+  };
+  const eraseAllData = o => {
+    if (!(o && o.asked === true) && !eraseAsk()) return;
     Object.keys(localStorage).filter(k => k.startsWith("tankmix:")).forEach(k => localStorage.removeItem(k));
     if (typeof location !== "undefined" && location.reload) location.reload();
   };
@@ -3842,8 +3846,8 @@ function App() {
       setChemDbProgress("");
     }
   };
-  const deleteChemDb = async () => {
-    if (!confirm("この端末に取り込んだ農薬データを削除します。\n農薬の検索ができなくなります(取り込み直せば戻ります)。よろしいですか？")) return;
+  const deleteChemDb = async o => {
+    if (!(o && o.asked === true) && !confirm(SETTINGS_ASK.chemdb)) return;
     try {
       await chemDbDeleteRecord();
       resetChemDbCache();
@@ -6288,18 +6292,42 @@ function useDoubleTap() {
   };
 }
 
+// 画面を閉じた押下のすぐあと、同じ場所への押下を受けない。素早く2回押すと、後ろのボタンに当たるため
+function swallowSecondTap() {
+  const e = window.event;
+  if (!e || e.type !== "click" || !e.detail) return;
+  // キーボードで閉じたときは関係ない
+  const { clientX: x, clientY: y } = e;
+  const stop = (k) => {
+    if (k !== e && k.detail > 0 && Math.hypot(k.clientX - x, k.clientY - y) < 30) {
+      k.stopPropagation();
+      k.preventDefault();
+    }
+  };
+  document.addEventListener("click", stop, true);
+  setTimeout(() => document.removeEventListener("click", stop, true), 600);
+}
+
 // 消す前の確認。戻り値は [画面に置く要素, 尋ねる関数]
 function useAxAsk() {
   const [q, setQ] = useState(null);
   const [open, setOpen] = useState(false);
   const AX = window.Astryx;
+  const since = useRef(0);
   const ask = (title, text, label, run) => {
+    since.current = performance.now();
     setQ({ title, text, label, run });
     setOpen(true);
   };
   return [React.createElement(AX.AlertDialog, { isOpen: open, onOpenChange: (o) => {
-    if (!o) setOpen(false);
+    if (!o) {
+      swallowSecondTap();
+      setOpen(false);
+    }
   }, title: q ? q.title : "", description: q ? q.text : "", actionLabel: q ? q.label : "", cancelLabel: "やめる", onAction: () => {
+    if (performance.now() - since.current < 600) return;
+    // 開くボタンの2回押しで、読む前に実行しない
+    swallowSecondTap();
     setOpen(false);
     q.run();
   } }), ask];
@@ -6643,6 +6671,61 @@ function AxRecordsTab(p) {
     setOpen(false);
     filter.current.querySelector("button").focus();
   } }))))), isRemote && React.createElement(AX.Banner, { status: remote.error ? "error" : "info", collapsible: false, title: remote.loading ? "「" + team + "」の記録を読み込み中です" : remote.error ? "「" + team + "」の記録を読み込めませんでした" : "「" + team + "」の記録 " + remote.works.length + "件(" + remote.at + " 読み込み)", description: remote.error || "見るだけで、この端末には保存しません。" }, !remote.loading && React.createElement("div", { className: "ax-acts" }, React.createElement(AX.Button, { width: "100%", label: "再読み込み", onClick: () => v.openTeam(team) }))), React.createElement(AX.Card, { padding: 0 }, React.createElement("div", { className: "ax-pad ax-stack" }, React.createElement("div", { className: "ax-row between" }, React.createElement("h2", { ref: title, tabIndex: -1 }, field ? v.fieldName + " の散布履歴" : "合計"), field && React.createElement("button", { type: "button", className: "ax-text end", onClick: (e) => pickField("", e) }, "全圃場に戻す")), React.createElement("dl", { className: "ax-nums four num" }, [["散布回数", sum.count, "件"], ["圃場数", sum.fieldCount, "圃場"], ["合計面積", dispArea(sum.areaA, p.areaUnitKey), au], ["散布量", dispVol(sum.sprayL, p.volUnitKey), vu]].map((x) => React.createElement("div", { key: x[0] }, React.createElement("dt", null, x[0]), React.createElement("dd", null, x[1], React.createElement("small", null, x[2]))))), field && sum.chems.length > 0 && React.createElement("div", null, React.createElement("h3", null, "薬剤ごとの使用回数と使用量"), chemTable), field && sum.chems.length > 0 && period !== "season" && React.createElement("p", { className: "ax-sub" }, "使用回数の上限は作期ごとの決まりです。上限と比べるときは「今シーズン」で見てください。")), !field && sum.chems.length > 0 && React.createElement(AxFold, { open: chemOpen, onToggle: () => setChemOpen(!chemOpen), title: "薬剤ごとの使用量", sub: sum.chems.length + "剤" }, chemTable)), React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, React.createElement("div", { className: "ax-row between" }, React.createElement("h2", null, "記録 ", React.createElement("span", { className: "num" }, list.length, "件")), React.createElement("div", { className: "ax-row" }, React.createElement(AX.Button, { label: "CSV", isDisabled: !list.length, onClick: v.exportCSV }), React.createElement(AX.Button, { label: "印刷", isDisabled: !list.length, onClick: print }))), list.length === 0 ? React.createElement("p", { className: "ax-sub" }, isRemote && remote.loading ? "読み込み中…" : isRemote || p.works.some((w) => w.reported) ? "この条件に合う記録はありません。" : "散布済の記録はまだありません。「作業」タブで「散布済」にすると、ここに並びます。") : wide ? recordTable({ ...v, setField: pickField }, list.slice(0, v.shown)) : React.createElement("div", null, groupRecordDays(v, list.slice(0, v.shown)).map((d) => React.createElement("section", { key: d.date, className: "ax-day" }, React.createElement("h3", { className: "num" }, d.date ? d.date.slice(0, 4) + "年" + dateLabel(d.date) : "日付なし", " ", React.createElement("span", null, d.count, "件")), d.rows.map(({ id, key, r }) => React.createElement("div", { key: id, className: "ax-rec" }, React.createElement("div", { className: "ax-row between" }, React.createElement("button", { type: "button", className: "ax-text", "aria-label": r.field + "の履歴を見る", onClick: (e) => pickField(key, e) }, r.field), React.createElement("span", { className: "ax-qty num" }, React.createElement("span", { className: "ax-say" }, "面積 "), React.createElement("b", null, r.areaA !== "" ? dispArea(r.areaA, p.areaUnitKey) : "—"), " ", au, React.createElement("span", { className: "ax-say" }, "、散布量 "), React.createElement("b", { className: "ax-gap" }, dispVol(r.sprayL, p.volUnitKey)), " ", vu)), React.createElement("p", { className: "num" }, r.chems.length ? r.chems.map((c) => c.name + (c.ratio ? " " + c.ratio + "倍" : "")).join("、") : "薬剤の記録なし"), React.createElement("p", { className: "ax-sub" }, [r.crop, r.by, r.memo].filter(Boolean).join(" ・ "))))))), list.length > v.shown && React.createElement(AX.Button, { width: "100%", label: "もっと見る(残り " + (list.length - v.shown) + "件)", onClick: () => v.setShown(v.shown + RECORD_PAGE) })))), printing && React.createElement("div", { className: "print-only", style: { display: "none" } }, recordTotalsCard(v), React.createElement("section", { style: S.card }, list.length ? recordTable(v, list) : "この条件に合う記録はありません。")));
+}
+
+// ───── 設定(v9.67) ─────
+// 全消去は、ほかの確認より重いので、「消去」と入れるまで押せない画面にする
+function AxEraseSheet({ isOpen, onClose, onErase }) {
+  const AX = window.Astryx;
+  const [word, setWord] = useState("");
+  const close = () => {
+    swallowSecondTap();
+    setWord("");
+    onClose();
+  };
+  return React.createElement(AX.BottomSheet, { isOpen, onOpenChange: (o) => {
+    if (!o) close();
+  }, label: "データの全消去", height: "hug" }, React.createElement("div", { className: "ax-sheet" }, React.createElement("h2", null, "この端末のデータをすべて消去しますか?"), React.createElement("p", { className: "ax-lines" }, SETTINGS_ASK.erase), React.createElement(AX.TextInput, { label: "確認のため「消去」と入力してください", width: "100%", value: word, onChange: (t) => setWord(t) }), React.createElement("div", { className: "ax-two" }, React.createElement(AX.Button, { width: "100%", label: "やめる", onClick: close }), React.createElement(AX.Button, { variant: "destructive", width: "100%", label: "すべて消去する", isDisabled: word.trim() !== "消去", onClick: onErase }))));
+}
+
+function AxSettingsTab(p) {
+  const AX = window.Astryx;
+  const { openSec, toggleSec, adv, setAdv, chemDbStatus, newCrop: crop, setNewCrop: setCrop } = p.view;
+  const N = SETTINGS_NOTE;
+  const [askNode, ask] = useAxAsk();
+  const isDoubleTap = useDoubleTap();
+  const [showKey, setShowKey] = useState(false);
+  const [openVer, setOpenVer] = useState({});
+  const [erasing, setErasing] = useState(false);
+  const gone = p.excluded || [];
+  const unit = (list, key) => (list.find((u) => u.key === key) || {}).label || "";
+  const note = (text) => React.createElement("p", { className: "ax-sub" }, text);
+  const fold = (key, title, sub, body) => React.createElement(AxFold, { key, open: !!openSec[key], onToggle: () => toggleSec(key), title, sub }, openSec[key] ? body() : null);
+  const group = (title, items) => React.createElement("section", { className: "ax-group" }, React.createElement("h2", null, title), React.createElement(AX.Card, { padding: 0 }, items));
+  const saved = (now, input) => now && now === String(input || "").trim() && React.createElement("span", { className: "ax-saved" }, "保存済み");
+  const teamChanged = p.teamCodeAtLoad && p.teamCode.trim() && p.teamCodeAtLoad !== p.teamCode.trim();
+  const addCrop = () => {
+    if (!crop.trim()) return;
+    p.addCrop(crop.trim());
+    setCrop("");
+  };
+  return React.createElement(AxShell, { className: "ax" }, askNode, React.createElement(AxEraseSheet, { isOpen: erasing, onClose: () => setErasing(false), onErase: () => p.eraseAllData({ asked: true }) }), group("基本", fold("team", "共有とチーム", [p.recorder.trim() || "記録者 未設定", p.teamCode.trim() ? "チーム " + p.teamCode.trim() : "チーム未設定", !p.shareOn && "共有オフ"].filter(Boolean).join(" ・ "), () => React.createElement(React.Fragment, null, adv && React.createElement("div", { className: "ax-part" }, React.createElement("h3", null, "共有の入切"), React.createElement("p", null, "今は", React.createElement("b", null, p.shareOn ? "共有オン" : "共有オフ"), "です。"), React.createElement(AX.Button, { width: "100%", label: p.shareOn ? "共有をオフにする" : "共有をオンにする", onClick: () => p.setShareOn(!p.shareOn) }), note(N.shareWhere), note(N.share)), React.createElement("div", { className: "ax-part" }, React.createElement("h3", null, "記録者とチーム"), React.createElement(AX.TextInput, { label: "記録者名", width: "100%", placeholder: "例:藤本", value: p.recorder, onChange: (t) => p.setRecorder(t) }), React.createElement(AX.TextInput, { label: "チームコード(共有用)", width: "100%", autoCapitalize: "off", placeholder: "推測されにくい英数字(12文字以上を推奨)", value: p.teamCode, onChange: (t) => p.setTeamCode(t) }), teamChanged && React.createElement("div", { className: "ax-warn", role: "status" }, teamChangedText(p.teamCodeAtLoad)), note(N.team))))), adv && group("データのやりとり", fold("send", "同期と送り直し", "自動取得 " + PULL_SEC_LABELS[p.pullSec], () => React.createElement(React.Fragment, null, React.createElement(AX.Button, { width: "100%", label: "接続テスト", onClick: () => p.testConnection() }), React.createElement("div", { className: "ax-part" }, React.createElement("h3", null, "圃場・薬剤の同期"), React.createElement(AX.Button, { width: "100%", label: "今すぐ同期する", isDisabled: p.syncing, onClick: () => p.syncShared() }), React.createElement(AxSelect, { label: "自動取得の間隔(作業タブ・地図タブを開いている間)", value: String(p.pullSec), onChange: p.setPullSec, options: PULL_SEC_CHOICES.map((x) => [String(x), PULL_SEC_LABELS[x]]) }), note(N.pull), note(N.sync)), React.createElement("div", { className: "ax-part" }, React.createElement("h3", null, "作業データの送り直し"), React.createElement(AX.Button, { width: "100%", label: "作業予定を送り直す", isDisabled: p.syncing, onClick: () => p.pushPlan() }), React.createElement(AX.Button, { width: "100%", label: "実績を送り直す", isDisabled: p.syncing, onClick: () => p.pushResults() }), note(N.resend), note(N.privacy))))), group("記録・表示", React.createElement(React.Fragment, null, fold("unit", "表示単位", unit(AREA_UNITS, p.areaUnitKey) + " ・ " + unit(VOL_UNITS, p.volUnitKey), () => React.createElement(React.Fragment, null, React.createElement(AxSelect, { label: "面積の単位", value: p.areaUnitKey, onChange: p.setAreaUnitKey, options: AREA_UNITS.map((u) => [u.key, u.label]) }), React.createElement(AxSelect, { label: "薬量・液量の単位", value: p.volUnitKey, onChange: p.setVolUnitKey, options: VOL_UNITS.map((u) => [u.key, u.label]) }), note(N.unit))), fold("workui", "画面の新旧", "新しい画面", () => React.createElement(React.Fragment, null, React.createElement(AxSelect, { label: "使う画面", value: "new", onChange: (x) => {
+    saveWorkUi(x);
+    p.redraw((n) => n + 1);
+  }, options: [["new", "新しい画面"], ["old", "以前の画面"]] }), note(N.workui))), fold("crop", "作物マスタ(圃場登録時に選べる作物)", p.crops.length ? p.crops.length + "件" : "未登録", () => React.createElement(React.Fragment, null, React.createElement("div", { className: "ax-row end" }, React.createElement(AX.TextInput, { label: "作物名を追加", width: "100%", placeholder: "例:キャベツ", value: crop, onChange: (t) => setCrop(t), onKeyDown: (e) => {
+    if (e.key === "Enter" && !e.nativeEvent.isComposing) addCrop();
+  } }), React.createElement(AX.Button, { label: "追加", isDisabled: !crop.trim(), onClick: addCrop })), p.crops.length === 0 ? note("まだ作物がありません。よく使う作物を登録しておくと、圃場登録で選べます。") : React.createElement("ul", { className: "ax-chips" }, p.crops.map((c) => React.createElement("li", { key: c }, React.createElement("span", null, c), React.createElement("button", { type: "button", "aria-label": c + "を削除", onClick: () => ask("「" + c + "」を削除しますか?", "作物の候補から消えます。登録済みの圃場の作物名は変わりません。", "削除する", () => p.deleteCrop(c)) }, React.createElement(AxIcon, { n: "close" }))))))), adv && fold("tank", "散布タンク", p.tankCapacityL ? p.tankCapacityL + " L" : "未設定", () => React.createElement(React.Fragment, null, React.createElement(AxNumber, { label: "タンク容量(L)", placeholder: "200", value: p.tankCapacityL, onChange: p.setTankCapacityL }), note(N.tank))), adv && fold("season", "農薬の使用回数", "作期の開始日 " + p.seasonStart, () => React.createElement(React.Fragment, null, React.createElement("label", { className: "ax-field" }, React.createElement("span", null, "作期の開始日"), React.createElement("input", { type: "date", className: "num", value: p.seasonStart, onChange: (e) => {
+    if (e.target.value) p.setSeasonStart(e.target.value);
+  } })), note(N.season))), fold("chemdb", "農薬データ", p.chemDbBusy ? "取り込み中… " + (p.chemDbProgress || "") : chemDbStatus, () => React.createElement(React.Fragment, null, React.createElement("p", null, "この端末の状態: ", React.createElement("b", { className: "num" }, chemDbStatus)), React.createElement(AX.Button, { width: "100%", label: p.chemDbBusy ? "取り込み中… " + (p.chemDbProgress || "") : "農薬データを取り込む", isDisabled: p.chemDbBusy, onClick: () => p.importChemDb() }), React.createElement(AX.Button, { variant: "destructive", width: "100%", label: "取り込んだデータを削除", isDisabled: p.chemDbBusy || !p.chemDbInfo, onClick: () => ask("農薬データを削除しますか?", SETTINGS_ASK.chemdb, "削除する", () => p.deleteChemDb({ asked: true })) }), note(N.chemdb), note(N.source))), gone.length > 0 && fold("excluded", "この端末で外した圃場(" + gone.length + "件)", null, () => React.createElement(React.Fragment, null, note(N.excluded), React.createElement(AX.Button, { width: "100%", label: "すべて一覧に戻す", onClick: () => ask("外した圃場をすべて戻しますか?", "外した" + gone.length + "件を、すべてこの端末の一覧へ戻します。", "一覧に戻す", () => p.setExcluded([])) }), React.createElement("ul", { className: "ax-list" }, gone.map((id) => {
+    // 外したあとで別の端末が圃場を消すと、名前が引けない。その場合もIDを出し、戻せるようにする
+    const f = (p.fieldsAll || []).find((x) => String(x.id) === id);
+    return React.createElement("li", { key: id }, React.createElement("span", null, React.createElement("b", null, f ? f.name : "(共有データにありません) ID:" + id)), React.createElement("button", { type: "button", className: "ax-add", "aria-label": (f ? f.name : id) + "を戻す", onClick: (e) => {
+      if (!isDoubleTap(e)) p.setExcluded(toggleExcluded(p.excluded, [id], false));
+    } }, "戻す"));
+  })))))), group("地図", fold("map", "地図タブの設定", p.mapEngine === "google" ? "Google マップ" + (p.gmapKey ? "" : "(APIキー未設定)") : "無料地図(Leaflet)", () => React.createElement(React.Fragment, null, React.createElement("div", { className: "ax-field" }, React.createElement("span", null, "既定の地図エンジン"), React.createElement(AX.SegmentedControl, { label: "既定の地図エンジン", layout: "fill", value: p.mapEngine, onChange: p.setMapEngine }, React.createElement(AX.SegmentedControlItem, { value: "leaflet", label: "無料地図" }), React.createElement(AX.SegmentedControlItem, { value: "google", label: "Google" }))), React.createElement("div", { className: "ax-part" }, React.createElement("h3", null, "Google Maps APIキー ", saved(p.gmapKey, p.gmapKeyInput)), React.createElement("label", { className: "ax-field" }, React.createElement("span", null, "APIキー"), React.createElement("input", { type: showKey ? "text" : "password", className: "ax-key", placeholder: "AIzaSy...", autoCapitalize: "off", autoCorrect: "off", autoComplete: "off", spellCheck: false, value: p.gmapKeyInput, onChange: (e) => p.setGmapKeyInput(e.target.value) })), React.createElement("div", { className: "ax-two" }, React.createElement(AX.Button, { width: "100%", label: showKey ? "キーを隠す" : "キーを表示", onClick: () => setShowKey(!showKey) }), React.createElement(AX.Button, { width: "100%", label: "キーを保存", onClick: () => p.saveGmapKey(p.gmapKeyInput) })), note(N.map)), React.createElement("div", { className: "ax-part" }, React.createElement("h3", null, "マップID ", saved(p.gmapId, p.gmapIdInput)), React.createElement("label", { className: "ax-field" }, React.createElement("span", null, "マップID(任意・地図を指で回したいとき)"), React.createElement("input", { type: "text", className: "ax-key", placeholder: "例: 8f3a1b2c4d5e6f70", autoCapitalize: "off", autoCorrect: "off", autoComplete: "off", spellCheck: false, value: p.gmapIdInput, onChange: (e) => p.setGmapIdInput(e.target.value) })), React.createElement(AX.Button, { width: "100%", label: "マップIDを保存", onClick: () => p.saveGmapId(p.gmapIdInput) }), note(N.mapid))))), group("その他", React.createElement(React.Fragment, null, fold("update", "アプリの更新", "この端末のバージョン " + APP_VERSION, () => React.createElement(React.Fragment, null, React.createElement("p", null, "この端末のバージョン ", React.createElement("b", { className: "num" }, APP_VERSION)), React.createElement("div", { className: "ax-diff" }, progressDiffLine()), React.createElement(AX.Button, { width: "100%", label: "最新版に更新する", onClick: () => ask("最新版に更新しますか?", SETTINGS_ASK.update, "更新する", () => p.forceUpdate({ asked: true })) }), note(N.update))), adv && fold("data", "データ管理", "端末を手放す前に", () => React.createElement(React.Fragment, null, React.createElement(AX.Button, { variant: "destructive", width: "100%", label: "この端末のデータをすべて消去", onClick: () => setErasing(true) }), note(N.erase))), fold("guide", "使い方ガイド", null, () => APP_GUIDE.map((g) => React.createElement("div", { key: g.title, className: "ax-guide" }, React.createElement("h3", null, g.title), React.createElement("p", null, g.desc)))), fold("history", "バージョン履歴", APP_HISTORY.length + "件", () => React.createElement("div", null, APP_HISTORY.map((h) => {
+    const isOpen = openVer[h.ver] != null ? openVer[h.ver] : !!h.isNew;
+    return React.createElement("div", { key: h.ver }, React.createElement("button", { type: "button", className: "ax-line", "aria-expanded": isOpen, onClick: () => setOpenVer({ ...openVer, [h.ver]: !isOpen }) }, React.createElement("span", null, React.createElement("b", { className: "num" }, h.ver, h.isNew && " (New)"), React.createElement("span", { className: "ax-sub num" }, h.date)), React.createElement("span", { className: "ax-chev" }, React.createElement(AxIcon, { n: "chevronDown" }))), isOpen && React.createElement("ul", { className: "ax-ul" }, h.notes.map((x, i) => React.createElement("li", { key: i }, x))));
+  }))))), React.createElement(AX.Button, { width: "100%", label: adv ? "詳しい設定を隠す" : "詳しい設定を表示", onClick: () => setAdv(!adv) }), React.createElement("p", { className: "ax-sub ax-center" }, adv ? "送り直し・接続テストなどの普段使わない設定も出しています" : "送り直し・タンク・使用回数・全消去などは、ここを押すと出ます"));
 }
 
 // ═══════════════════ 防除記録タブ(v9.48) ═══════════════════
@@ -11152,12 +11235,641 @@ function progressDiffLine() {
              " 進捗=" + String(x.a) + " / 受信=" + String(x.b)) + ")").join("、"));
 }
 
+// 設定タブの文章。新しい画面と以前の画面で同じものを出す(v9.67)
+const SETTINGS_ASK = {
+  update: "アプリを最新版に更新します。\n保存されているデータ(圃場・作業記録・設定)は消えません。\n\n電波のある場所で実行してください。よろしいですか？",
+  chemdb: "この端末に取り込んだ農薬データを削除します。\n農薬の検索ができなくなります(取り込み直せば戻ります)。よろしいですか？",
+  erase: "この端末に保存されているデータ(圃場・作業記録・APIキーなど)をすべて消去します。\n送信済みの記録はSupabaseのデータベース(とスプレッドシートの写し)に残ります。\nこの操作は取り消せません。よろしいですか？"
+};
+const SETTINGS_NOTE = {
+  shareWhere: "画面右上の表示からも切り替えられます。",
+  share: "オフにすると、この端末は送りも受け取りもしません。記録は今までどおり端末に残り、オンに戻すと圃場と薬剤は自動で送られます(作業予定と実績は作業タブのボタンで送ってください)。アプリを閉じてもこの設定は残ります(常時つないでいる接続は無く、送るときだけ通信しているため、閉じても切断は起きません)。",
+  team: "チームコードは、一緒に作業する端末で同じ文字列にします。大文字と小文字は区別されます。",
+  pull: "短くするほど、他の端末の予定や進捗が早く手元に出ます。そのぶん通信の回数は増えます(変わりがなければ中身はほとんど流れません)。まずは30秒で使ってみて、遅ければ短くしてください。画面を裏に回している間と、調合・設定タブを開いている間は取りに行きません。",
+  sync: "圃場と薬剤は、登録・編集・削除した時点で自動的に送られます。このボタンは、圏外だったときの送り直しと、他の端末が入れた分を今すぐ受け取るためのものです。変わったものだけをやりとりするので、他の端末が足した圃場や薬剤を消しません。",
+  resend: "作業タブの送信ボタンを押す運用です(v9.38以降、自動では送りません)。ここは圏外だったときの送り直し用です。「作業予定」は登録した圃場(予定)を、「実績」は散布し終えた圃場を送ります。どちらも作業タブのボタンと中身は同じです。",
+  privacy: "共有・送信される内容は、圃場名・作物・面積・圃場の位置情報(地図で囲んだ緯度経度)・地区・薬剤・作業記録・記録者名と、この端末を区別するための端末ID(初回起動時に作られる意味のない文字列で、機種や電話番号とは無関係です)です。作業者の現在地は送信しません。送信先は、このアプリ用のSupabaseのデータベースだけです(スプレッドシートへは、チームのGoogleスプレッドシートのスクリプトがそこから写します)。このアプリの作者を含む第三者には送信されません。",
+  unit: "入力は面積=a、薬量=Lで行い、表示だけこの単位に変換されます。1反=10a、1町=100a、1ha=100a。",
+  tank: "散布車の水タンクの容量を控えておく欄です。現在の版では、この値を使う表示はありません。",
+  chemdb: "農薬の登録番号・名称・成分での検索に使うデータです。先に上の「共有とチーム」でチームコードを入れてから、電波のある場所で取り込んでください。一度取り込めば、以降は圏外でも検索できます。取り込めないときは、管理者にデータが置かれているか確認してください。",
+  source: "出典: 独立行政法人農林水産消費安全技術センター(FAMIC)「農薬登録情報ダウンロード」を加工して作成。農薬名は各社の商標または登録商標です。取り込んであるのは特定時点のデータで、登録情報は変わります。使用前に必ずラベルを確認してください。",
+  excluded: "共有データには残っています。この端末の一覧と地図に出さないだけです。",
+  map: "Google マップに切り替えると、地図タブで衛星写真と道路・地名を同時に表示できます。APIキーはこの端末の中にだけ保存され、ソースコード(GitHub)には一切含まれません。ただし地図を読み込むたびにGoogleのサーバーへは送信されるため、Google Cloud Consoleでドメイン制限(HTTPリファラー制限)を必ず設定してください。",
+  mapid: "地図を指二本で回したいときだけ入れてください。Google Cloud Console の「マップの管理」でマップIDを新しく作り、種類に「ベクター」を選んで「ローテーション」にチェックを入れたものを貼り付けます(「チルト」は入っていても入っていなくても構いません。このチェックのとおりに効きます)(APIキーと同じプロジェクトで作ってください)。空のままなら今までどおりの地図で、回転はできません。※ 衛星写真をベクター地図で出したときの見え方はこちらでは未検証です。合わなければこの欄を空にして保存すれば戻ります。無料地図(国土地理院)側は回転に対応していません。",
+  update: "通常は自動で最新版に切り替わりますが、スマホでいつまでも画面が変わらないときはこのボタンを押してください。保存されているデータ(圃場・作業記録・設定・APIキー)は消えません。電波のある場所で実行してください。押すと画面が再読み込みされます。",
+  erase: "圃場・作業記録・APIキーなど、この端末に保存されているすべてのデータを削除します。端末を手放す・譲渡する前に実行してください。送信済みの記録はSupabaseのデータベースに残ります。この操作は取り消せません。誤タップ防止のため、「消去」と入力するまで消えません。",
+  season: "この日以降の散布実績だけを農薬の使用回数として数えます。作期が変わったらこの日付を更新すると、カウントが0からやり直しになります(過去の記録は消えません)。使用回数の上限は薬剤ごとに「🧮薬剤登録・希釈計算」タブの「登録薬剤」で登録できます。登録していない薬剤は既定の" + CHEM_LIMIT_DEFAULT + "回で警告します。",
+  workui: "この端末だけの設定です。画面の上と下のタブ、薬剤登録・希釈計算、作業予定・進捗確認、防除記録、設定に効きます。圃場登録・圃場一覧は今のところ以前の画面だけです。切り替えても、記録と入力した内容は変わりません。",
+  workuiOff: "この端末のブラウザは新しい画面に対応していないため、以前の画面を使います。"
+};
+const teamChangedText = from => "チームコードを「" + from + "」から変えています。前のチームで登録した圃場・作業・薬剤はこの端末に残ったままで、そのまま編集すると新しいチームへ送られます。持ち込みたくなければ、共有をオフにするか、対象の圃場を先に外してください。";
+const APP_GUIDE = [{
+  title: "📱 画面の上と下",
+  desc: "下のタブは、左から「希釈計算」(薬剤登録・希釈計算)、「作業」(作業予定・進捗確認)、「圃場」(圃場登録・圃場一覧)、「防除記録」、「設定」です。画面右上には「共有中」「チーム未設定」「共有オフ」「圏外」のどれかが出ます。「共有中」以外は赤い字です。押すと、電波・共有・チーム・アプリの版を確かめられ、共有の入切もここで行います。選んでいる作業日に未送信の実績があると「実績送信」が出ます。以前の画面に戻すときは、設定タブの「画面の新旧」で「以前の画面」を選びます。"
+}, {
+  title: "🧮 薬剤登録・希釈計算タブ(起動画面。以下「調合タブ」)",
+  desc: "アプリを開いたときの最初の画面です。「調合電卓」では、希釈倍率と総量(または面積×10aあたりの散布量)から、水と各薬剤の量を計算します。薬剤欄の「選ぶ」から登録薬剤を呼び出せます。前回と同じ組み合わせは「前回と同じ薬液を読み込む」で入ります。作業タブで決めた薬剤が電卓と違うときは「○月○日の薬剤を使う」が出て、1回で読み込めます。混用の確認をするときは「使用液量の範囲を入れる」を押し、ラベルの使用液量を薬剤ごとに入れます。このタブはタンク1杯分を計算する電卓で、記録に残る薬剤は作業タブの「薬剤」で決めます。「登録薬剤」では、「登録番号・名称で探す」か「手で入れて登録」で、薬剤名・種類・剤型・総使用回数の上限を登録します。一覧の薬剤を押すと、編集と削除ができます。"
+}, {
+  title: "🚁 作業予定・進捗確認タブ(以下「作業タブ」)",
+  desc: "その日に回る圃場を決め、地図を見ながら実績を入力して送信します。「本日の作業圃場登録」の①圃場 ②薬剤 ③投下量 ④予定を共有 の順に進め、済んだら「圃場を決定して次へ」などのボタンで次の手順が開きます。圃場は「追加」を押した順に入り、地区を選ぶとまとめて追加できます。薬剤は「前回と同じ薬液を使う」「登録薬剤から」「手入力で追加」のどれかで入れ、希釈倍率を確かめます。投下量(L/10a)を入れて「面積から計算して次へ」を押すと、圃場ごとの予定薬液量(面積÷10×投下量)が出ます。④の「作業予定を共有」で、他の端末にも予定が届きます。現場の操作は「作業圃場(地図)」で行います。圃場をタップして「🚗 この圃場へナビ」「✓ 散布済にする」「🚁 実績入力」「− 本日の作業から外す」を選びます。実績入力では散布量を入れます。散布面積は圃場に登録された面積が記録されるので、直すときは圃場一覧の「編集」を使ってください。地図の色は、緑=実施済、赤=未実施、青=前日までに済、黄=対象外です。「✓ 散布済にする」は、予定の散布量をそのまま実散布量として記録します。実際の量が違うときは「🚁 実績を直す」で直してください。前日のやり残しは「直近2日のやり残し ◯圃場を引き継ぐ」で今日に入れられます(薬剤と投下量は入れ直してください)。作業後は「実績を送信」を押します。いちばん下の「記録の書き出し」から、アグリノート転記・CSV出力・印刷ができます。使いにくいときは、設定タブの「画面の新旧」で以前の画面に戻せます。切り替えても記録は変わりません(以前の画面では、ボタンの名前と並びが少し違います)。現在地は地図に出すためだけに使い、チームの端末・データベース・スプレッドシートには送りません(地図の表示では国土地理院やGoogleと通信します)。"
+}, {
+  title: "🗺 圃場登録・圃場一覧タブ(以下「地図タブ」)",
+  desc: "衛星写真上で圃場を囲んで登録できます。地図エンジンは設定タブで「無料地図(Leaflet)」と「Google マップ」を切り替えられます(既定は無料地図)。どちらで登録した圃場も共通のデータとして扱われ、エンジンを切り替えても圃場は消えません。「✏ 圃場を囲む」を押してから地図をタップすると頂点が打たれ、打った点はドラッグで位置調整できます。作図パネルの「頂点を追加」をOFFにすると、地図をタップしても頂点が増えません。形を整えている最中に地図を触って離れた場所に点ができるのを防げます(登録済みの圃場をタップして編集を始めたときは最初からOFFです)。頂点を消すときは「🗑 頂点を消す」をONにしてから頂点をタップします。ONの間は全部の頂点が✕になり、タップしたものがその場で消えます(ONの間は「頂点を追加」は自動でOFFになります)。頂点と頂点の間に出る小さな丸をドラッグすると、その辺の途中に頂点を足せるので、四角形以外の形も囲めます(触れただけでは増えません。形を確かめたいときに誤って頂点が増えないようにしてあります)。「↩ 1つ戻す」は追加・移動・削除・挿入を1手ずつ戻せます。3点以上打つと面積が自動計算されます。圃場名を入力して「この圃場を登録」で保存すると圃場マスタにも自動登録されます。無料地図では国土地理院の衛星写真と国土地理院の標準地図(道路・地名)を、Googleマップでは衛星写真と道路・地名を同時表示(hybrid)と地図表示を切り替えられます。「📍 現在地」でGPS位置を地図に表示できます。「🔍 住所・地名を入力して地図を移動」に住所や地名を入れると、その場所へ地図がジャンプします(国土地理院の住所検索を使うためAPIキー不要で、無料地図・Googleマップの両方で使えます)。PC・タブレットでは地図がフルワイドで大きく表示されます。「🚗 ナビ」でGoogleマップアプリのナビが起動します。登録済みの圃場は赤い輪郭で表示されます。衛星写真は緑や茶が大半なので、赤が最も輪郭を追いやすいためです。中の作物の様子が見えるよう、塗りは薄く輪郭は濃くしてあります。拡大すると圃場名・作物名・面積の札が出ます。地図は画面の縦幅いっぱいに自動で広がるので、スクロールせずに全体を見られます。「⛶」を押すと見出しやタブバーも隠して完全な全画面になります。全画面で作図していないときは下の帯に「✏ 圃場を囲む」と「✕ 全画面」が出るので、全画面のまま次の圃場を囲めます(登録した圃場をタップすれば、全画面のまま形を直せます)。作図中は右上の「✕ 全画面をやめる」で戻ります。圃場の一覧は上の「圃場一覧」に切り替えると出ます。一覧は地区ごとに折りたためて検索もでき、見出しの「👁 表示中」を押すとその地区を地図から一時的に消せます(端末には保存されないので、アプリを開き直すと元に戻ります)。各行の👁でも1圃場ずつ切り替えられます。Googleマップを使うには設定タブでAPIキーの登録が必要です。"
+}, {
+  title: "📖 防除記録タブ",
+  desc: "散布済の記録を一覧で見るタブです。「絞り込み」を押すと、チーム・期間(今シーズン/今月/全期間/期間を指定)・圃場・薬剤名で絞れます。閉じていても、今の条件が1行で出ます。その下に、散布回数・圃場数・合計面積・散布量と、薬剤ごとの使用量が出ます。圃場名を押すと、その圃場の履歴になり、薬剤ごとの使用回数を上限と並べて確かめられます。上限に達した薬剤は赤で出ます。スマホでは日付ごとに、パソコンなど幅の広い画面では表で出します。「CSV」で書き出し、「印刷」で紙やPDFにできます(どちらも、絞り込んだ記録を全件出します)。別のチームコードを入れると、そのチームの記録を読み込んで表示します(記録はこの端末に保存しませんが、入力したコードは選択肢に残ります)。0件のときはコードの打ち間違いを確かめてください。"
+}, {
+  title: "📋 圃場マスタ・薬剤マスタの置き場所",
+  desc: "圃場の一覧は地図タブの「圃場一覧」、薬剤の一覧は調合タブの「登録薬剤」にあります。圃場は地図で「✏ 圃場を囲む」から登録し、圃場一覧で編集・削除します。圃場名・作物名・面積・地区を登録します。「地区」は圃場をまとめる任意の名前で、一覧の見出しや作業タブの一括追加に使います。薬剤は「登録薬剤」で登録するほか、作業タブで使うと自動で貯まります。「総使用回数の上限」を登録すると、上限に近づいたときに画面の上に警告が出ます(未登録のときの3回は仮の値です。必ず製品ラベルの総使用回数を登録してください)。"
+}, {
+  title: "⚙ 設定タブ",
+  desc: "「共有とチーム」で記録者名とチームコードを入れます。同じチームコードの端末どうしで記録を共有します。チームコードを知っている人は記録を読み書きできるので、推測されにくい文字列にしてください。ほかに、表示単位(面積 a/ha/反/町、薬量 L/mL/kg/g)、作物マスタ、農薬データの取り込み、地図の設定、アプリの更新ができます。見出しの下に、今の設定が出ます(APIキーは出ません)。「詳しい設定を表示」を押すと、送り直し・接続テスト・農薬の使用回数の作期・データの全消去などが出ます。"
+}, {
+  title: "📡 送信とバックアップ",
+  desc: "圃場と薬剤は、登録・編集・削除した時点で自動で送られます。ただし圏外やチームコードを入れる前に登録した分は、あとから自動では送り直されません。電波のある所で、設定タブの「詳しい設定を表示」→「同期と送り直し」→「🔁 今すぐ同期する」を押してください。作業予定と実績は自動では送られません。作業前は「☁ 作業予定を共有」、散布後は「☁ 実績を送信」を押してください。圏外でも記録は端末に残るので、電波が戻ってから押せば送れます。送った記録はSupabaseのデータベースに入り、Googleスプレッドシートの控えへは1時間ごとに写ります。作業予定と実績を送り直したいときは、設定タブの「詳しい設定を表示」→「同期と送り直し」を使います。"
+}];
+const APP_HISTORY = [{
+  ver: "v9.01",
+  date: "2026-08",
+  isNew: true,
+  notes: [
+    "⚡ 札を出しているときの重さを直しました。札の作り方を変え、**170枚で 886ms → 17ms(52倍)** になりました(ブラウザで実測)",
+    "🔍 原因: Leaflet の札(ツールチップ)は中央に寄せるために1枚ごとに自分の大きさをブラウザに測らせていました。枚数が増えると二乗的に遅くなります(30枚 65ms / 60枚 244ms / 128枚 995ms)。大きさを測らせない作り方に変えました(30枚 2.3ms / 60枚 6.3ms / 128枚 11.4ms)",
+    "※ 見た目は変わっていません。進捗地図と圃場登録タブの両方に入っています",
+    "📅 進捗地図がさかのぼる日数を 3日 → **2日(今日と前日)** にしました。青(前日までに済)に出るのも、「やり残しを引き継ぐ」の対象も、前日1日だけになります",
+    "🧪 検査を 496 → 503 件に増やしました"
+  ]
+}, {
+  ver: "v9.00",
+  date: "2026-08",
+  notes: [
+    "🏷 札を出す倍率を、圃場の広さで分けました。大きい圃場(30a以上)は今までどおり、中くらい(10～30a)はもう一段、小さい圃場(10a未満)はもう二段寄ってから出ます",
+    "🔍 引いた状態では、札のほうが圃場より大きくなっていました。倍率15では 5a の圃場は一辺 5.6px、5a の圃場に 60～90px の札が付くため、隣と重なってどれがどれか分からなくなっていました",
+    "🔤 札の文字の大きさも広さで変えました(大 13px / 中 12px / 小 11px)。寄ったときに、どれが大きな圃場かが一目で分かります",
+    "※ 面積を登録していない圃場は「大」扱いで、今までどおり出ます。寄っても名前が出ない圃場ができないようにしています",
+    "※ 進捗地図と圃場登録タブの地図の両方に入れてあります。札が出始める倍率は地図ごとに違うので(進捗地図は15、圃場登録は16)、それぞれの基準から中は1段、小は2段寄ってからになります",
+    "🧪 検査を 466 → 496 件に増やしました"
+  ]
+}, {
+  ver: "v8.99",
+  date: "2026-08",
+  notes: [
+    "🐞 端末ごとに違う作業者名が出ていた不具合を直しました。作業を送るときに、すでに付いている記録者名をその端末の名前で上書きしていたためです",
+    "🔍 具体例: A が済ませた圃場を B が受け取り、B が数量を直すと、サーバーの名前が B に入れ替わりました。B の手元は A のままなので、A の画面には B、B の画面には A が出る状態になっていました",
+    "👤 今後は「実施済みを押したとき」に一度だけ名前を付け、あとはそのまま運びます。数量を直しても変わりません。取り消したときは名前も消え、押し直した人の名前になります",
+    "⚠ すでにサーバーに入っている間違った名前は自動では直りません。その圃場の「散布済」を一度取り消して押し直すと、押した人の名前になります",
+    "🗑 設定タブの「☁↑ 端末→共有へ保存」を外しました。全データを1つのセル(上限 45,000文字)に入れる作りで、170圃場なら1日ぶんで 96,587文字(実測)になり、押しても必ず失敗していました。「☁↓ 共有→端末へ読込」は残してあります",
+    "🧪 検査を 452 → 466 件に増やしました"
+  ]
+}, {
+  ver: "v8.98",
+  date: "2026-08",
+  notes: [
+    "⚡ 進捗の取得と差分取得が、毎回「作業」シートを全部読んでいたのをやめました。日付の列を先に見て、要る行だけを読みます。170圃場を100日使った想定で 408,000セル → 29,264セル(実測)。シーズン後半に進捗地図が重くなるのを防ぎます",
+    "⚡ 台帳(防除記録)への送信をまとめ送りにしました。170圃場に実績を入れた日は、従来 340回の往復を順番に待っていましたが、7回になります。※スプレッドシート側の Code.gs を差し替えて再デプロイしてください(古いままでも自動で従来の1件ずつに戻ります)",
+    "👤 札に出す名前を「最後に実施済みを押した人」に変えました(v8.97 は「先に済ませた人」でした)",
+    "🧮 記録者ごとの実績表が「作業リストを開く」の中に入っていて見つからなかったのを、地図の下に常に出すようにしました",
+    "🧪 検査を 436 → 452 件、シート側を 135 → 162 件に増やしました"
+  ]
+}, {
+  ver: "v8.97",
+  date: "2026-08",
+  notes: [
+    "👤 進捗地図の札に、散布を済ませた人の名前を出すようにしました。実施済(緑)と前日までに済(青)のときだけ出ます。未実施には名前が入っていないので出しません",
+    "🐞 これまで吹き出しに出ていた記録者名が、他の端末がやった作業でも自分の名前になっていた不具合を直しました。受け取った名前をこの端末の記録者名で上書きしていました",
+    "🕑 同じ日に2人が同じ圃場を済ませたときは、先に済ませたほうの名前を出します。これまでは実績の日付しか保存しておらず先後を決められなかったので、刻まで保存するようにしました。※スプレッドシート側の Code.gs を差し替えて再デプロイしてください",
+    "🧮 作業タブの「記録」に、その日の実績を記録者ごとにまとめた表(圃場数・合計面積・合計散布量)を追加しました。「CSV」で書き出せます。分ける鍵は各端末の「記録者名」なので、表記が違うと別の行になります",
+    "🐞 「作業」シートの実績入力日時の列だけ書式を固定していなかったのを直しました。入れた日付がシート側で日付型に変換されていました",
+    "🧪 検査を 411 件 → 432 件、シート側を 127 件 → 135 件に増やしました"
+  ]
+}, {
+  ver: "v8.96",
+  date: "2026-08",
+  notes: [
+    "🐞 v8.95 の不具合を修正しました。進捗地図で圃場をタップしても「✓ 散布済にする」が出ない、押しても色が変わらない、という状態でした。現場でご迷惑をおかけしました",
+    "🔍 原因: v8.95 で進捗の取得範囲を3日に広げたとき、吹き出しが対象の作業を探す条件まで3日前になっていました。引き継いで今日入れた圃場は3日前に作業が無いのでボタンが出ず、出た圃場でも3日前の作業の実績が変わるだけで今日の色は動きませんでした",
+    "🧪 見逃した理由: 吹き出しがどの作業を選ぶかを、これまで一度も検査していませんでした。今回その選び方を切り出して検査を12件足しています。壊れた状態に戻すと8件落ちることを確認しました",
+    "🔧 あわせて、この日の作業件数と「サーバーから外す」の確認文も3日前を指していたのを直しました"
+  ]
+}, {
+  ver: "v8.95",
+  date: "2026-08",
+  notes: [
+    "🔵 進捗地図に「前日までに済」(青)を足しました。今日の作業に入っていなくても、直近3日のうちに散布し終えた圃場は青で出ます。170圃場を数日かけて回るとき、済んだ場所へまた向かわずに済みます",
+    "↩ 作業タブの「圃場を追加」に「↩ 直近3日のやり残し ◯圃場を引き継ぐ」を足しました。前の日に済んでいない圃場だけを、その日のリストに入れます。押す前に件数と圃場名を出します",
+    "🧪 引き継ぐのは圃場だけです。薬剤と投下量は空で始まります。希釈倍率はその日の投下量で決まる作りなので、前日の値をそのまま使うと用量を外します。入れ直しは「↩ 前回と同じ薬液」で1押しです",
+    "📗 前の日の記録はそのまま残ります。引き継いでも前日の地図は前日のままです",
+    "⚠ 同じ日に同じ圃場を2件入れて片方だけ済ませた場合、その圃場は引き継ぎの対象になりません(一度は撒いた圃場と見なすため)。必要なら手で足してください",
+    "※ スプレッドシート側(Code.gs)の差し替えは不要です。日付の範囲で取る仕組みは元から入っていました"
+  ]
+}, {
+  ver: "v8.94",
+  date: "2026-08",
+  notes: [
+    "📍 現在地が出ていないとき、進捗地図に「📍 位置情報を使う」が出るようになりました。押すと位置情報の確認が出ます。許可すればその場で現在地が出ます",
+    "🐞 一度「許可しない」を選ぶと、端末の設定で許可し直してもアプリを開き直すまで現在地が出ませんでした。断られた時点で測位を止めたきり、始め直していなかったためです。許可された時点で始め直します",
+    "⚠ すでに拒否している場合、ブラウザは二度と確認を出しません。その場合は「⚠ 位置情報が拒否されています」と出て、端末の設定から戻す案内をします",
+    "📍 全画面の📍も、現在地が出ていないときは許可を求める側に回ります。押しても何も起きない状態をなくすためです",
+    "※ 現在地が出ているときは何も出しません(青い丸が出ていることが答えなので)"
+  ]
+}, {
+  ver: "v8.93",
+  date: "2026-08",
+  notes: [
+    "📱 全画面のボタンを、地図の右わきに縦一列で置きました。絵文字だけの小さなボタン4つです(✕ 全画面をやめる ／ 📍 現在地 ／ ⊙ 今日の圃場 ／ 🏷 札の出し入れ)",
+    "🔍 原因が分かりました。iPhoneでは見出しとタブバーが全画面の覆いより手前に描かれるため、画面の上下に置いたボタンはその裏に回ります。上端に置いたv8.89も、下端に置いたv8.90〜8.92も、これで見えなくなっていました",
+    "📐 その状況を作って確かめました。上端・下端に置いたものはどれも押せず(手前にヘッダーやタブバーのボタンがいる)、右わきに置いたものは4つとも押せます。393x852(iPhone15相当)・360x780・852x393(横向き)・1280x720で確認しています",
+    "※ ボタンが小さいので、長押しすると名前が出ます"
+  ]
+}, {
+  ver: "v8.92",
+  date: "2026-08",
+  notes: [
+    "📱 iPhone15の全画面でボタンが出ない件に手を入れました。画面に貼り付ける置き方(position:fixed)をやめ、地図の下に場所を取って並べる形にしました。場所を実際に占めるので、画面外や何かの裏へ押し出されようがありません",
+    "⚠ この症状は手元で再現できていません。原因を突き止めたのではなく、原因になりうる仕組みそのものをやめた形です。直っているかは実機で確かめてください",
+    "📐 393x852(iPhone15相当)・360x780・768x1024・852x393(横向き)で、4つとも画面内に出ることを確かめています"
+  ]
+}, {
+  ver: "v8.91",
+  date: "2026-08",
+  notes: [
+    "⚡ 進捗地図の45秒ごとの取り直しで、変わった圃場だけを描き直すようにしました。これまでは中身が1つも変わっていなくても全部作り直しており、そのたびに画面が止まっていました",
+    "⚡ 実測で200圃場のとき、1回あたり 173.7ms → 0.40ms(何も変わっていないとき)になります。1枚だけ散布済になった場合でもその1枚しか触りません",
+    "🏷 これで札を出したままでも引っかかりにくくなります。「🏷 札なし」はこれまでどおり使えます",
+    "※ 色・吹き出しの中身(実散布量・記録者・入力日)・圃場の出入り・面積の単位・札の切替は、すべて変化として拾います。拾い漏らすと「届いているのに地図が変わらない」になるため、検査を21件足しました"
+  ]
+}, {
+  ver: "v8.90",
+  date: "2026-08",
+  notes: [
+    "📱 全画面のときの操作ボタンを、右上から下の帯に移しました。スマホで上の2つが見出しの裏に回って押せなくなっていました",
+    "📐 360px幅(狭い部類のスマホ)・375px・タブレット(768px)・PC(1280px)・横向き(375x390)の5つで、4つとも画面内に収まることを確かめています",
+    "👆 ボタンの高さは45pxあり、指で押す的として十分な大きさを確保しています",
+    "※ 「⊙ 今日の圃場へ」は幅の都合で「⊙ 今日の圃場」になりました。働きは同じです"
+  ]
+}, {
+  ver: "v8.89",
+  date: "2026-08",
+  notes: [
+    "🏷 進捗地図に「🏷 札あり / 🏷 札なし」を付けました。圃場名と面積の札を消せます。全画面でも右上から切り替えられます",
+    "🐢 札は見た目ほど安くありません。進捗地図は45秒ごとに全部描き直しますが、PCでの実測で200圃場のとき、札なし 3.5ms に対し札あり 173.7ms かかります(50圃場で 1.4ms→28.2ms、400圃場で 7.6ms→537.5ms)。圃場数に対して加速度的に増え、スマホはこれより数倍遅くなります",
+    "※ 札を消しても、圃場をタップすれば名前・面積・実績はこれまでどおり吹き出しに出ます",
+    "🔧 選んだ状態は端末に残ります(既定は札あり)"
+  ]
+}, {
+  ver: "v8.88",
+  date: "2026-08",
+  notes: [
+    "📍 進捗地図に現在地を出しっぱなしにしました。これまでは「📍 現在地」を押した瞬間だけ測っていましたが、散布中に見たいのは「自分がいま、どの圃場にいるか」で、それは歩いている間ずっと要ります",
+    "📍 印のまわりの薄い円は測位の精度です。円が大きいときは位置がずれている可能性があります",
+    "📍 追いかけて地図を動かすことはしません。少し先の圃場を見ようとするたびに引き戻されると使えないためです。寄せたいときは「📍 現在地」を押してください",
+    "📍 全画面でも「📍 現在地」と「⊙ 今日の圃場へ」を押せるようにしました。全画面にすると上のツールバーごと隠れて、押したい場面なのに手が届きませんでした",
+    "🔋 進捗地図を閉じると測位を止めます。開いている間だけ動きます",
+    "📍 位置情報はこれまでどおり地図に出すためだけに使い、スプレッドシートにも他の端末にも送信しません"
+  ]
+}, {
+  ver: "v8.87",
+  date: "2026-08",
+  notes: [
+    "☁ 共有をオフからオンに戻したとき、送信より先に受信が走っていたのを直しました。押し込みは1.5秒待つ作りで、受け取りだけ即座に走っていたためです",
+    "※ オフの間にためた変更が消えることはありませんが、送信のきっかけを失って次の編集まで残っていました"
+  ]
+}, {
+  ver: "v8.86",
+  date: "2026-08",
+  notes: [
+    "🆔 同じ日・同じ圃場の2件目(午前と午後で分けた等)を、2台が同時に作ると片方が消えていたのを直しました。連番をその端末の中だけで数えていたため、どちらも「2件目」になってIDが衝突していました",
+    "※ 1件目はこれまでどおり端末をまたいで1件にまとまります。2件目以降だけ端末で分かれます",
+    "※ 既にある作業のIDは変わりません。過去の記録も台帳もそのままです"
+  ]
+}, {
+  ver: "v8.85",
+  date: "2026-08",
+  notes: [
+    "👥 「防除記録」シートを記録IDだけで探していたため、別チームが同じ日に同じ圃場を入れると互いの行を書き換えていたのを直しました。チームコードの列が増えます",
+    "※ スプレッドシート側の Code.gs を差し替えて再デプロイしてください",
+    "※ これまでに書かれた行はチーム欄が空のまま出ます。散布済にする・取り消すたびに1行ずつ埋まります",
+    "☁ 受信の取りこぼしを塞ぎました。他の端末が送っている最中にこちらが受け取ると、その1件が二度と配られないことがありました。受信の基準時刻を少し手前に取り、書き込み中だったものを次回もう一度配ります",
+    "※ 送信が2分を超えて長引く場合は、それでも取りこぼす余地が残ります(完全ではありません)",
+    "🧪 検査を 178件 → 199件、GAS側を 100件 → 127件 に増やしました"
+  ]
+}, {
+  ver: "v8.84",
+  date: "2026-08",
+  notes: [
+    "⚠ 端末の保存領域がいっぱいで保存できなかったときに、赤い帯を出すようにしました。これまでは黙って失敗しており、画面には入ったように見えて、アプリを開き直して初めて消えているのに気づく状態でした",
+    "※ 帯は自分で閉じるまで消えません。失うのがその日の作業なので、一瞬の表示だと見逃します",
+    "📄 CSVの書き出しで、固形剤の量が「mL」になっていたのを「g」に直しました。画面は v8.78 で切り替えたのに、CSVだけ残っていました",
+    "※ 数値自体は変わりません(1mL = 1g で計算しています)。ただし渡された人が粉剤を計量カップで量ると量が狂います。粉は必ずはかりで量ってください",
+    "🧪 端末側の検査を 171件 → 178件 に増やしました"
+  ]
+}, {
+  ver: "v8.83",
+  date: "2026-08",
+  notes: [
+    "🚦 進捗地図の色を、圃場単位ではなく作業単位で数えるようにしました。同じ圃場にその日の作業が2件あるとき、前は片方が済んだ時点で緑になっていました",
+    "⚠ 実績を入れた圃場を「＋「〇〇」の○圃場をまとめて追加」でもう一度入れると起きていました。午前と午後で分けて撒く日に、残りが緑で隠れます。緑は「終わった」と読まれるので、赤が余分に出るのと違って危ない側でした",
+    "📍 地図の吹き出しに「この日の作業 ○件（○件済）」を出しました(2件以上のときだけ)。地図は圃場単位で塗るため、色だけでは何件残っているかが見えません",
+    "✓ 吹き出しの「散布済にする」「実績入力」が、まだ済んでいない作業を先に拾うようになりました。前は先頭の1件を決め打ちで取っていたため、2件目に手が届きませんでした",
+    "※ 散布済のチェックを外したときに緑のまま戻らなかったのも、同じ理屈でした。こちらも直っています",
+    "🧪 端末側の検査を 161件 → 171件 に増やしました"
+  ]
+}, {
+  ver: "v8.82",
+  date: "2026-08",
+  notes: [
+    "📖 使い方ガイドと画面の案内が、無くなったタブを指していたのを直しました。v8.61 で「データベースタブ」をなくしたあとも、ガイドにはその節が丸ごと残っていました",
+    "⚠ 圃場が0件のときに出る案内が「データベースタブの🌾圃場で登録してください」のままでした。初めて使う人が最初に見る画面です",
+    "📡 送信の説明を実際の動きに合わせました。台帳(防除記録)への送信はその日ぶんだけ・手動ですが、ガイドは「全データを送信」「電波が戻ると自動で再送」と書いていました",
+    "※ 文言だけの変更です。計算・送受信・データは変わっていません"
+  ]
+}, {
+  ver: "v8.81",
+  date: "2026-08",
+  notes: [
+    "🧹 削除した作業・圃場・薬剤の行を、30日過ぎたらシートから捨てるようにしました。削除しても行自体は残る作りなので、放っておくと増え続けます",
+    "※ 30日は「削除を他の端末に伝えるための猟予期間」です。1ヶ月以上アプリを開かない端末があると、その端末が古い作業を押し戻すことがあります",
+    "🧪 GASの検査を 94件 → 100件 に増やしました"
+  ]
+}, {
+  ver: "v8.80",
+  date: "2026-08",
+  isNew: true,
+  notes: [
+    "🐞 進捗地図が赤いまま戻らない原因を見つけました。シートの行数が上限(既定1000行)に達しており、送信が丸ごと例外で落ちていました",
+    "⚠ 進捗の送信は「新しい作業＋削除の墓標」を1回で送るため、満杯になると削除まで一緒に失敗します。これが「何度直しても未実施が消えない」の正体でした",
+    "🔧 送信の前にシートの行を伸ばすようにしました(Code.gs)",
+    "🧹 この端末に無いのにサーバーに残っている作業を、進捗地図から外せるようにしました。これまでは端末から作業が消えた時点で、アプリから二度と触れませんでした",
+    "※ スプレッドシートの Code.gs を差し替えて再デプロイしてください。アプリ側だけ更新しても直りません",
+    "🧪 GASの検査を 88件 → 94件 に増やしました(行数上限を再現する形を追加)"
+  ]
+}, {
+  ver: "v8.79",
+  date: "2026-08",
+  isNew: true,
+  notes: [
+    "🚗 進捗地図で圃場をタップしたときの吹き出しに「🚗 この圃場へナビ」を追加しました。現場は「向かう → 撒く → 記録」の順なので先頭に置いてあります",
+    "※ 作業リストの「🚗 ナビ」と同じで、Googleマップのナビを現在地から目的地へ開きます。地図で囲んでいない圃場はボタンが薄くなり、登録方法を案内します"
+  ]
+}, {
+  ver: "v8.78",
+  date: "2026-08",
+  isNew: true,
+  notes: [
+    "🐞 削除が他の端末に伝わらない不具合を直しました。送信中に外した圃場の削除が一緒に捨てられていました",
+    "🐞 外した作業を入れ直すと、古い削除が追いかけてきて消す不具合を直しました。薬剤を同じ名前で登録し直したときも同じでした",
+    "🐞 実績メモが、自分で送った行を受け取り直したときに空になる不具合を直しました",
+    "⚖ 水和剤・顕粒水和剤・水溶剤・粒剤などの固形剤を「g」表示にしました。これまで画面は「mL」、アグリノート転記は「kg」で食い違っていました(数値自体は同じです)",
+    "🐞 チームコードを変えたとき、新しいチームに前からあるデータが届かない不具合を直しました",
+    "⚠ チームコードを変えても、前のチームで登録した圃場・作業・薬剤は端末に残ります。設定タブに警告を出すようにしました(勝手には消しません)",
+    "🧪 検査を 137件 → 152件 に増やしました"
+  ]
+}, {
+  ver: "v8.77",
+  date: "2026-08",
+  isNew: true,
+  notes: [
+    "🐞 スプレッドシートの行を探す鍵を「チーム＋ID」にしました。IDだけで探していたため、チームの違う行を上書きしてしまうことがありました",
+    "⚠ 具体的には(1)端末のチームコードを変えたあとに作業を触ると、前のチームの行が新しいチームへ移ってしまう (2)別のチームが同じ日に同じ圃場を入れると互いの行を消し合う、の2つです。(2)は v8.73 で作業IDを「日付＋圃場ID」から決めたことで起きるようになったものです",
+    "※ スプレッドシート側の Code.gs を差し替えて再デプロイしてください。アプリ側だけ更新しても直りません",
+    "🧪 チームが違えば同じIDでも別の行になることを確かめるテストを追加しました(GASテスト 83件 → 88件)"
+  ]
+}, {
+  ver: "v8.76",
+  date: "2026-08",
+  notes: ["🌾 「⚙ 今日の準備」を「本日の作業圃場登録」に名前を変えました", "🗑 「🗑 この日をすべて外す」を、作業リストの中から「本日の作業圃場登録」の中へ移しました。登録する場所とやり直す場所が同じになります。一覧を開く必要はありません"]
+}, {
+  ver: "v8.75",
+  date: "2026-08",
+  notes: ["🐞 進捗地図が、圃場タブを一度開くまで白いままになる不具合を直しました。地図を作る処理が1回限りで、最初の読み込みに失敗すると二度とやり直さなかったためです。圃場タブを開くとそちらのやり直しで地図の部品が揃い、戻ってきたときに初めて出ていました", "🗺 今は進捗地図自身がやり直します。読み込めなければ4秒後に、地図ができていなければ2.5秒後に、自分でもう一度作ります(無料地図・Googleマップの両方)"]
+}, {
+  ver: "v8.74",
+  date: "2026-08",
+  notes: [
+    "🚦 作業タブを進捗地図に一本化しました。「📋 作業一覧 / 🚦 進捗地図」の切替をなくし、地図を常に出します",
+    "🚁 実績入力も地図から開けます。圃場をタップして「🚁 実績入力」(入力済みなら「🚁 実績を直す」)。吹き出しから、追加・外す・散布済・実績入力の4つができます",
+    "📋 順送りナビ・並べ替え・まとめ散布・タンク補給の区切り・実績の一括入力・アグリノート転記・CSV・印刷は消していません。地図の下の「📋 作業リストを開く」に畳んであります(既定は閉じています)",
+    "⚠ 投下量未入力の警告と順送りナビは、地図のときも上に出るようにしました",
+    "🐞 進捗地図の吹き出しに出る入力日を、必ず日付の形(2026-08-27)で出すようにしました。実績入力日が空のときに更新日時をそのまま出していたためです。※ スプレッドシート側の Code.gs を差し替えて再デプロイしてください"
+  ]
+}, {
+  ver: "v8.73",
+  date: "2026-08",
+  notes: [
+    "🐞 端末AとBが同じ日に同じ圃場を登録すると、共有後に同じ圃場が2行に増える不具合を直しました。作業のIDを端末ごとの時刻で採番していたためです。「日付＋圃場ID」から決めるようにしたので、どの端末で作っても同じ１行になります(共有をオフにしている間に両方で登録しても同じです)",
+    "⚠ それ以前に増えてしまった分は残るので、同じ圃場が2件入っているときは作業一覧に知らせを出します。どちらを残すかは人が決めてください(こちらで自動で消すことはしません)",
+    "🚦 進捗地図で圃場をタップすると、「＋ 本日の作業に追加」「− 本日の作業から外す」が出るようにしました。圃場の出し入れのためだけに作業一覧へ戻る必要がなくなります。押した直後に取り直すので、その場で色が変わります",
+    "⚙ 「本日の作業圃場登録」(投下量・本日の薬剤・圃場の追加)を、進捗地図のときでも上に出すようにしました。畳んであるので地図は狭くなりません",
+    "☁ 進捗地図の下にも送信ボタンを置きました。地図を見ながら作業を終えられます",
+    "🚦 作業タブの既定の表示を「🚦 進捗地図」にしました。実績入力・並べ替え・アグリノート転記は「📋 作業一覧」側に残してあります。一度切り替えれば、その端末には選んだ方が残ります"
+  ]
+}, {
+  ver: "v8.72",
+  date: "2026-08",
+  notes: ["🐞 「🗑 選択して削除」と「🗑 この日をすべて外す」で外した圃場が、進捗地図で未実施(赤)のままになる不具合を修正しました。スプレッドシート側の行を消す印(墓標)を積んでいなかったためです。1件ずつの「外す」には入っていたので、「外す」なら対象外(黄)に戻るのに「選択して削除」だと戻らない、という差になっていました", "🧪 同じ穴がまた開かないよう、作業を消す道が必ず墓標を積んで送ることを確かめるテストを追加しました(自己テスト 121件 → 130件)"]
+}, {
+  ver: "v8.71",
+  date: "2026-08",
+  notes: ["📍 進捗地図に「📍 現在地」を付けました。押すと今いる場所を測って、そこへ地図が飛びます(倍率17)。地図タブの現在地と違って出し入れはせず、押すたび測り直します。散布中に自分の場所を見失ったときに使います(無料地図・Googleマップの両方)", "📍 位置情報は地図を寄せるためだけに使い、これまでどおりスプレッドシートにも他の端末にも送信しません"]
+}, {
+  ver: "v8.70",
+  date: "2026-08",
+  notes: ["🗺 作業タブの進捗地図だけマップIDが効いていなかったのを直しました。地図タブと進捗地図は中身が別の地図で、v8.68 では進捗地図側へマップIDを渡し忘れていたため、こちらだけ回せませんでした", "🗺 マップIDを保存した時点で両方の地図を作り直すようにしました。地図は一度作るとラスターかベクターかを変えられないため、これまでは保存してもアプリを読み直すまで回せませんでした"]
+}, {
+  ver: "v8.69",
+  date: "2026-08",
+  notes: ["🚦 共有をオフにしているとき、進捗地図に「設定タブで『送信先URL』と『チームコード』を入れてください」と出ていたのを直しました。どちらも入っているのに設定タブへ案内される状態で、原因にたどり着けませんでした。今は「共有がオフです」と出ます", "⚙ 共有オフのときの案内文が2か所に別々に書かれていたのを1か所にまとめました(片方だけ直して文言がずれるのを防ぐため)"]
+}, {
+  ver: "v8.68",
+  date: "2026-08",
+  notes: ["☁ 画面右上に共有の入切ボタンを付けました。「☁ 共有オン / 🚫 共有オフ」を押すだけで切り替わります。設定タブの奥まで行かなくても、散布中にその場で止められます(設定タブの「送信・共有」にも同じボタンがあります)", "🚫 オフの間は、この端末は送りも受け取りもしません。圃場・薬剤・作業予定の自動共有、進捗の送信、台帳への「☁ 全データを送信」、古い方式の「☁↑ 端末→共有へ保存 / ☁↓ 共有→端末へ読込」がすべて止まります。記録は今までどおり端末に残ります", "☁ オンに戻すと、オフの間にたまった未送信ぶんを自動で送り、最新を取り直します", "⚙ この設定は端末に残ります。アプリを閉じても消えません。そもそも常時つないでいる接続は無く、送るときだけ通信しているので、アプリを閉じても共有が切れることはありません(閉じている間は自動の送受信が動かないだけです)"]
+}, {
+  ver: "v8.67",
+  date: "2026-08",
+  notes: [
+    "🚦 散布済のチェックを「🚦 進捗地図」に移しました。地図で圃場をタップして「✓ 散布済にする」を押すとその場で緑に変わります。もう一度タップすれば「↩ 散布済を取り消す」。実散布量を入れてあるときだけ確認を出します",
+    "📋 作業一覧の行頭にあった散布済チェックを外し、一覧側は実績入力だけに戻しました。その日の作業に入っていない圃場は地図からチェックできません(圃場の追加はこれまでどおり作業一覧側です)",
+    "🗺 地図を指二本で回せるようにしました。⚙設定タブの地図の欄に「マップID」を追加しています。Google Cloud Console の「マップの管理」で種類「ベクター」のマップIDを作り、「ローテーション」にチェックを入れて貼り付けてください(APIキーだけでは回せません)。空のままなら今までどおりです。※ 衛星写真をベクター地図で出したときの見え方はこちらでは未検証です",
+    "🧭 v8.65 の「🧭 進行方向」を外しました。地図の入れ物をCSSで回していただけで、Leaflet も Google も回転を知らないため、回した状態では地図を指で動かせませんでした(実測: 北が上なら右へ400pxで中央タイルが 5/27/12 → 5/26/12、90°回すと動かない)"
+  ]
+}, {
+  ver: "v8.66",
+  date: "2026-08",
+  notes: [
+    "📱 スマホ幅でカードの右端が切れていたのを直しました。360px幅の端末で本文が404pxの幅で置かれ、右の56pxが見えなくなっていました(v8.64 でタブバーを固定したときに入ったものです)。320・360・390・768・844・1024・1366px の7つの幅で、全タブはみ出し0件を実測しています",
+    "💻 タブレット横とノートPCで、本文の幅を広げました(640px → 900px以上の画面で760px、1280px以上で880px)。スマホは今までどおりです",
+    "📱 スマホを横にしたときなど、画面が低いときに見出しを小さくして本文を広く使うようにしました(844×390 で見出し 110px → 88px)",
+    "📋 作業タブの「記録」の行で、幅が足りないときに「印刷」ボタンが切れていたのを、下の行へ回るようにしました",
+    "💻 タブバーのボタンが幅の広い画面で間延びるのをやめ、中央に寄せて文字を読める大きさにしました",
+    "📱 画面の切り欠き(ノッチ)が左右にある端末を横向きで使ったとき、中身が切り欠きの下に入らないようにしました(実機未検証)"
+  ]
+}, {
+  ver: "v8.65",
+  date: "2026-08",
+  notes: ["🧭 地図タブに「🧭 北が上 ／ 🧭 進行方向」の切替を付けました。進行方向にすると、向いている向きが上になるよう地図ごと回ります(圃場名の札は文字が立ったままです)。iPhoneは初回に方位の利用許可を聞きます。方位を取れない端末では北が上のままになります", "🧭 進捗地図は北が上のままです(地図タブだけの機能です)"]
+}, {
+  ver: "v8.64",
+  date: "2026-08",
+  notes: ["📱 タブバーが画面に固定されず動く件を直しました。画面の高さぴったりの器を作り、中身だけをスクロールさせる形にしています。アドレスバーの出入りやキーボードでタブバーが上下に動かなくなります(特にタブレット)", "📱 地図タブの操作ボタンが幅の狭い端末で画面の右外へ出ていたのを、折り返すようにしました(375pxで「✏ 圃場を囲む」が 433px の位置にあったのを実測して修正)", "🗺 地図の拡大縮小が重い件に手を入れました。これまでは拡大縮小のたびに全部の圃場を描き直していました。札を出す・出さないの境目をまたいだときだけ描き直します(圃場が多いタブレットで効きます)", "🧪 調合電卓の薬剤の追加を「＋ 薬剤を追加」1つにまとめました。押すと登録済みの一覧が出て、その中に「✎ 手入力で追加」もあります"]
+}, {
+  ver: "v8.63",
+  date: "2026-08",
+  notes: ["🐞 更新のたびに本日の作業圃場が一覧から消える不具合を修正しました。スプレッドシートは「2026-08-26」のような文字列をセルに入れた時点で日付として解釈するため、受け取ると「Wed Aug 26 2026…」の形になり、「その日の作業」と一致しなくなっていました(v8.58で作業を受け取るようにしたときから)。進捗地図の日付の絞り込みも同じ理由で外れていました。※スプレッドシート側の Code.gs を差し替えて再デプロイしてください", "🔧 既に日付が化けた状態で端末に残っている作業も、起動時に1度だけ直します"]
+}, {
+  ver: "v8.62",
+  date: "2026-08",
+  notes: ["🔢 圃場一覧の地区の見出しに「🔢 連番」を追加しました。その地区の圃場名を「嘉島1」「嘉島2」…のように連番で付け直せます。丸数字(①)も普通の数字として読むので、①と 52 が混ざっていても番号順に並べ直してから振ります。名前の頭と開始番号を変えられ、実行前に「前 → 後」の一覧が出ます。付け直すのは名前だけで、囲んだ形・面積・作物・作業の記録はそのままです(戻せないので確認画面を出しています)", "📋 連番を振ったあとは、一覧の並びもその番号順になります", "🚦 進捗地図の「対象外」を黄色にしました。灰色だと衛星写真の上で地面と見分けにくいためです(実施済=緑 / 未実施=赤 / 対象外=黄)", "🗺 Googleマップで「地図を移動させるには指 2 本で操作します」が出ないようにしました。指 1 本でそのまま地図を動かせます(全画面でも同じ)", "🚦 進捗地図が、地図タブを一度開くまで白いままになることがある件に手を入れました。地図を作ったあとで入れ物の幅が決まると、0px のまま描かれません。大きさが変わるたびに測り直すようにしました(未再現のため、これで直るかは未確認)", "☁ 入力している間は自動取得を待たせるようにしました。投下量や薬剤を入れている途中に受信が割り込むと、一覧の並びや中身が目の前で入れ替わるためです。入力欄にカーソルがある間と、ポップアップを開いている間は見送り、次の拍子で取りに行きます", "☁ 圃場を登録・編集して送った直後に、その場で取り直すようにしました。次の拍子を待たずに揃います"]
+}, {
+  ver: "v8.61",
+  date: "2026-08",
+  notes: ["🗺 圃場の手入力登録をやめました。登録は地図で囲む1本になります。手入力だと位置のない圃場が増え、進捗地図にもナビにも使えないためです。登録済みの圃場の編集(名前・作物・面積・地区)と削除は、これまでどおり「圃場一覧」の各行からできます"]
+}, {
+  ver: "v8.60",
+  date: "2026-08",
+  notes: ["🚦 進捗地図の札にも面積を出しました。地図タブと同じく、圃場名の下に面積を別の行で出します", "⚙ 自動取得の間隔の説明を直しました。「Apps Script には1日あたりの実行時間の上限がある」と書いていましたが、これは不正確でした。公式の上限は「1回の実行は最長6分」「同時実行は1ユーザー30まで」で、「90分/日・6時間/日」はトリガーの合計実行時間のことで、このアプリが使うウェブアプリの呼び出しには当たりません(2026-08確認)"]
+}, {
+  ver: "v8.59",
+  date: "2026-08",
+  notes: ["🧮 タブの名前を1行に戻しました(「薬剤登録・希釈計算」の形)。2行に分けていたのをやめ、画面の幅に合わせて字の大きさを縮める形にしています(375pxの端末で 1タブ 95px に対して文字 72px。横スクロールなしを実測)"]
+}, {
+  ver: "v8.58",
+  date: "2026-08",
+  notes: ["🚁 その日の作業予定が他の端末でも見られるようになりました。作業リストに圃場を入れた・薬剤を当てた・外した時点で自動的に送られ、受け取る側は作業タブを開いたとき・作業日を切り替えたときに取りに行きます(60秒に1回まで)。v8.57までは送るだけで、サーバーにも進捗地図用の要約しか置いていなかったため、受け取っても予定を組み直せませんでした。※スプレッドシート側の Code.gs を差し替えて再デプロイしてください(「作業」シートに列が7つ増えます)", "👥 他の端末から受け取った作業には記録者名が付き、実施済のものは「✓実施済(他端末)」と出ます。「防除記録」への台帳の送信は、その作業をした端末の役目にしてあります(受け取っただけの端末でも未送信扱いにすると、全員の画面に同じ件数が出て誰が送るべきか分からなくなるため)。こちらで「散布済」を押し直せば、この端末からも台帳に残ります", "🧮 タブの名前を中身が分かる名前にしました。🧮薬剤登録/希釈計算、🚁作業予定/進捗確認、🗺圃場登録/圃場一覧、⚙設定", "📶 見出しの下に「● オンライン / ○ オフライン」と「👥 チーム名」を出しました。チームの表示を押すと設定タブへ飛びます。未設定なら「👥 チーム未設定」と出ます(オンラインの表示は「網に繋がっているか」であって、送信先に届くかまでは分かりません。そちらは設定タブの接続テストで確かめてください)", "🗑 頂点の削除を「🗑 頂点を消す」をONにしている間だけにしました。これまでは頂点をタップすると1回目で✕に変わり、2回目で削除されていたため、形を直しているだけでも✕になって邪魔でした。ONの間は全部の頂点が✕になり、押したものがその場で消えます。ONの間は「頂点を追加」は自動でOFFになり、OFFに戻すと前の状態に戻ります。「↩ 1つ戻す」はこれまでどおりです。全画面の帯では 🗑 がこのモードで、全消しは 🧹 になりました", "📐 全画面でも、頂点をドラッグしている間に面積が動くようになりました。これまでは指を離すまで変わらなかったため、どこまで引けば何aになるかが見えませんでした", "🗺 全画面のまま次の圃場を囲めるようになりました。作図をやめると下に「✏ 圃場を囲む」「✕ 全画面」の帯が出ます。これまでは一度全画面を抜けて「✏ 圃場を囲む」を押し直す必要がありました", "⚠ 並び順だけを入れ替えたときは、中身が変わらないため送信の対象になりません。相手側の並びは前回送った時点のままになります(未解決)"]
+}, {
+  ver: "v8.57",
+  date: "2026-08",
+  notes: ["📋 データベースタブをなくし、タブを5つから4つにしました。圃場の登録・編集は地図タブの「圃場一覧」へ、薬剤とプリセットは調合タブの「薬剤・プリセット」へ移しています。地図で見ている圃場を直すのに別のタブへ移る必要がありません", "🗺 地図タブの一覧に、地図で囲んでいない圃場も出るようになりました(「・位置未登録」と表示)。囲んだ圃場だけを一覧にしていた頃は、位置のない圃場を直す場所が地図側にありませんでした。行の 📍 で地図のその圃場へ、👁 で地図の表示を切り替えられます", "☁ 薬剤も圃場と同じやり方で共有されるようになりました。登録・編集・削除した時点で自動的に送られ、変わったものだけをやりとりします。これまでは「☁↑ 端末→共有へ保存」で丸ごと上書きするしかなく、他の端末が登録した薬剤が消えるおそれがありました。※スプレッドシート側の Code.gs を新しいものに差し替えて再デプロイしてください(「薬剤マスタ」シートが自動で作られます)", "⚙ 設定タブの「送信・共有」を4つの段に分けました。①つなぎ先 ②データ共有(圃場・薬剤) ③作業データの送信 ④古い方式。ボタンが6つ並んでどれを押せばよいか分からなかったのを改めています。丸ごと上書きする古いボタンは④の中に畳んであります", "⚙ 接続テストが古い版と判定する目安を pushChems に更新しました。進捗地図は動くのに薬剤だけ共有されない状態を見分けられます"]
+}, {
+  ver: "v8.56",
+  date: "2026-08",
+  notes: ["🚁 画面下に固定されていた「▶ 次の圃場／🚁 実績入力」の帯を外しました。同じことが上の「順送りナビ」と各行の「🚁 実績入力」でできるのに、常に画面の下を塞いで地図と一覧を狭めていました", "🚦 進捗地図の色を3つに絞りました。緑=実施済、赤=未実施、灰=その日の作業に入っていない圃場(対象外)。調合済(黄)と未送信(橙)は色をやめ、調合済は赤(未実施)に、未送信は緑(実施済)にまとめています。未送信の件数は地図の上に文字で出ます", "🐞 その日の作業に入れた圃場が対象外(灰)のままになることがある不具合を修正しました。圃場IDを数値と文字列のまま突き合わせていたため、過去の版で作られたデータが混ざると一致せず、作業に入っているのに灰色で描かれていました", "🐞 進捗地図が県全体まで引いて表示され、今日の圃場が点にしか見えないことがある問題を直しました。登録済みの全圃場が入るように寄せていたので、遠くに1枚でも圃場があると引いてしまっていました。今日の作業に入っている圃場だけが入るように寄せます。地図の高さが決まる前に寄せて倍率がでたらめになる状態も直しています", "🚦 「⊙ 今日の圃場へ」を追加しました。地図を動かして見失っても、その日の圃場が入る位置へ戻せます", "🚦 その日の作業に入っているのに地図で囲まれていない圃場があると「地図に出せない圃場 n件(位置未登録)」と出ます。地図に出ない理由が分からないままになるのを防ぐためです。地図タブで囲むと出るようになります", "🗺 進捗地図をGoogleマップでも出せるようにしました。設定タブの地図エンジンの選択が、地図タブだけでなく進捗地図にも効きます(※Googleマップは地図を作るたびに課金対象になり、進捗地図は地図タブとは別の地図なので、開くとそのぶん回数が増えます)", "🚦 作業タブの見た目を整理しました。同じ「実績 n/m」が3か所に出ていたのを進捗バー1か所にまとめ、進捗地図のときは一覧向けの部品(順送りナビ・本日の薬剤・投下量の警告)を出さないようにしました。集計も大きなタイル3枚から1行に畳みます。地図の操作は地図のすぐ上に1行、凡例と取得時刻は地図の下に移しました(地図の上端 実測 526px → 462px)"]
+}, {
+  ver: "v8.55",
+  date: "2026-08",
+  notes: ["🚦 進捗タブをなくし、作業タブに入れました。作業日の下の「📋 作業一覧／🚦 進捗地図」で切り替えます。作業日・圃場数・合計面積・合計薬液量はどちらでも共通で出ます。選んだ表示は端末に残ります", "🚦 地図の色を2色に整理しました。赤=未実施、緑=実施済、灰=その日の作業に入っていない圃場(対象外)です。これまでの黄(調合済)・橙(未送信)は、遠目に赤とも緑とも読めなかったため色をやめ、記号(・=調合済、△=未送信)だけで示すようにしています", "🚦 進捗地図を開いている間は45秒ごとに自動で取り直します。他の端末で「散布済」にチェックが入ると、押した端末からはその場で送られるので、こちらは待っていれば色が変わります。閉じている間・画面が裏に回っている間は取りに行きません", "⚙ 進捗が取れないときのエラーで「invalid payload」と出ていた場合に、スプレッドシート側のCode.gsが古いことが分かる案内を出すようにしました", "⚙ 設定タブの「接続テスト」で、動いているスクリプトが古い版かどうかを見分けるようにしました。Code.gsを貼り替えただけではウェブアプリは古い版を返し続けるため、「つながっているのに進捗が取れない」の原因がこれで分かります", "☁ 圃場が自動で共有されるようになりました。地図で囲んで登録したとき・圃場を直したとき・消したときに、その場で送ります(1.5秒ほどまとめてから送るので、続けて何枚登録しても送信は1回です)。受け取る側は、アプリを開いたときと地図タブを開いたときに自動で取りに行きます(60秒に1回まで)。v8.54までは設定タブの「🔁 圃場を同期」を両方の端末で押さないと渡らず、押し忘れると『作図したのに他の端末に出ない』が起きていました", "☁ 圏外のときは未送信のまま残ります。電波が戻ってから設定タブの「🔁 圃場を同期」を押せば送り直せます(このボタンはこれまでどおり使えます)", "🗺 全画面で圃場を登録したあと、そのまま次の圃場を囲める状態に戻るようにしました。全画面を抜けて「✏ 圃場を囲む」を押し直す必要はありません。1行バーが「0点」に戻ったら次を囲めます。やめるときは「✕」を押してください(登録済みの圃場を編集していたときは、これまでどおり1枚で終わります)"]
+}, {
+  ver: "v8.54",
+  date: "2026-08",
+  notes: ["🗺 全画面で圃場を囲むときの操作欄を、画面下の1行に畳みました。これまでは説明文・入力欄・登録ボタンで画面の半分近くを占めて地図が見えませんでした(実測 555px → 61px)", "🗺 圃場名・作物名・地区の入力は「✓ 登録」を押したときにポップアップで出るようになりました。地図を見ている間は出ません", "🗺 全画面の1行バーからも「🔀 並び順」(線の交差を直す)・「↩」(1つ戻す)・「🗑」(全消し)・「✕」(作図をやめる)が使えます"]
+}, {
+  ver: "v8.53",
+  date: "2026-08",
+  notes: ["🚁 作業タブの各圃場に「散布済」チェックを追加しました。チェックを入れると進捗マップの色が変わり、外すと元に戻ります。散布量を入れなくても「終わった」ことだけ先に記録できます", "🚁 チェックを外すと実績も取り消されます。スプレッドシートの「防除記録」も状態が『調合済』に戻り、実散布量と報告日が消えます(行は消しません。調合した事実は残ります)", "🚁 「今日の準備」に「✓ 投下量から実績を一括入力」を追加しました。散布済にした圃場のうち、実散布量がまだ空のものだけに『面積÷10×投下量』を入れます。手で入れた値は上書きしません", "🚦 進捗マップの期間切替(当日/7日間/シーズン)をやめ、作業タブで選んでいる日の作業だけを見る形にしました", "🐞 チェックを続けて操作したとき、片方しか反映されない・外したはずの実績がサーバー側に残り続ける不具合を修正しました。画面の再描画を待たずに操作すると古いデータを元に保存され、更新時刻が過去へ戻って『送信済みなのに中身が違う』状態で固まっていました"]
+}, {
+  ver: "v8.52",
+  date: "2026-08",
+  notes: ["🗺 線が交差したときに「🔀 並び順を直す」ボタンが出るようになりました。頂点の座標は1つも動かさず、外周をたどる順に並べ替えるだけです。押したあと「↩ 1つ戻す」で元に戻せます。※大きくへこんだ形の圃場では意図した形と変わることがあるので、結果を見てから登録してください", "🗺 全画面のまま圃場を囲めるようになりました。これまでは作図を始めると全画面が解除されていました。全画面のときは操作パネルが下から重なり、「この圃場を登録」は常に画面の下端に出ます", "🚦 進捗マップに「◉ 対象だけ／○ 全圃場」の切り替えを追加しました。その期間に作業がある圃場だけを出せます(既定は全圃場)", "🐞 作業をその日のリストから外したとき、他の端末の進捗マップでその圃場が実績済のまま残る不具合を修正しました。外した時点で送るようにしています"]
+}, {
+  ver: "v8.51",
+  date: "2026-08",
+  notes: ["🚦 進捗マップを追加しました。実績を入力した圃場が緑に変わり、チームの誰がどこまで終えたかを1枚の地図で見られます。位置を作図する地図タブとは別のタブなので、散布中に触っても圃場の形が変わることはありません。更新は「🔄 最新を取得」を押したときだけです", "🚦 実績を保存すると、進捗ぶんが自動でスプレッドシートへ送られます。圏外だったときは未送信のまま残り、設定タブの「🚦 進捗を送信」で送り直せます。地図では未送信の実績を橙で表示します", "☁ 設定タブに「🔁 圃場を同期」を追加しました。変わった圃場だけを送って受け取るので、他の人が足した圃場や実績を消しません。従来の「☁↑ 端末→共有へ保存」は全部を置き換える方式で、同時に作業していると消える事故と、圃場が増えると保存できなくなる上限がありました。今後はこちらをお使いください", "⚙ スプレッドシート側に「圃場マスタ」「作業」シートが自動で追加されます。既存の「防除記録」シートはそのまま残り、内容も変わりません。Code.gsを最新に差し替えて「新バージョン」でデプロイし直してください"]
+}, {
+  ver: "v8.50",
+  date: "2026-08",
+  notes: ["🐞 v8.49の容量削減で面積がわずかにずれてしまう問題を修正しました。位置情報を丸める桁数が粗く、実測で4枚に1枚以上の圃場で表示面積が0.01a単位で変わっていました。桁数を上げ(最大ずれ 0.0147a→0.0002a)、面積は丸める前の座標から計算するようにしたので、作図中に見えていた面積がそのまま保存されます", "🗺 地図の面積表示が、圃場に登録された面積を出すようになりました。これまでは地図だけ囲んだ形から計算し直した数字を出していたため、データベースで面積を手直しすると地図と食い違っていました。散布量の計算に使われるのは登録面積なので、そちらに揃えています", "🗺 地図の面積が表示単位(a/ha/反/町)に従うようになりました。これまで地図だけアール固定で、反や町に設定していても変わりませんでした", "🗺 登録面積と囲んだ形の面積が1%以上ずれている圃場は、一覧に「(囲んだ形は ◯◯)」と併記して、食い違いが隠れないようにしました", "🗺 地図で圃場をタップして形を変えずに保存したとき、手入力した面積が計算値で上書きされないようにしました"]
+}, {
+  ver: "v8.49",
+  date: "2026-08",
+  isNew: false,
+  notes: ["🐞 チーム共有の「端末→共有へ保存」が「データが大きすぎます」で保存できなくなる不具合を修正しました。圃場の位置情報が必要以上に細かい桁数(小数17桁)で保存されており、圃場を増やすほど容量を食っていました", "小数第7位(約1.1cm)までに丸めるようにしました。GPSの誤差は数mあるため実用上の精度は変わりません。面積の表示(0.01a単位)も変わりません", "共有データの容量が約34%減り、保存できる圃場数の目安が約26圃場から約40圃場に増えます(1圃場40頂点の場合)", "「データが大きすぎます」と出たときの案内を直しました。これはGASの版とは関係がないのに「GASを最新版に更新してください」と表示しており、何度GASを貼り直しても直らない案内になっていました。今は実際の文字数と上限を表示します"]
+}, {
+  ver: "v8.48",
+  date: "2026-08",
+  isNew: false,
+  notes: ["🗺 「頂点を追加」のON/OFFボタンを付けました。OFFにすると地図をタップしても頂点が増えないので、形を整えている最中に離れた場所へ点ができて消す、という手間がなくなります", "🗺 登録済みの圃場をタップして編集を始めたときは、最初からOFFで開きます(形を直しに来た場面なので)。新しく囲むときはONで始まります", "🗺 頂点の丸をさらに小さくしました(頂点20px→16px、辺の中点12px→9px)"]
+}, {
+  ver: "v8.47",
+  date: "2026-08",
+  isNew: false,
+  notes: ["🔄 更新の取りこぼしを減らしました。アイコンなど「無くても動くファイル」の取得に失敗しただけで更新全体が止まり、何度開き直しても古いままになることがありました", "🔄 本体ファイルの取得に失敗したときは1回だけ取り直すようにしました。電波の弱い圃場での更新が通りやすくなります", "※GitHubへの反映には数分かかります。更新した直後に開くとまだ古い版が出ることがあるので、少し待ってから開き直してください。それでも変わらないときは設定タブの「アプリの更新」→「🔄 最新版に更新する」を押してください"]
+}, {
+  ver: "v8.46",
+  date: "2026-08",
+  isNew: false,
+  notes: ["🗺 圃場を囲むときの頂点の丸を小さくしました。以前は隣同士が重なって細かい位置合わせがしづらい大きさでした", "🗺 辺の中点の丸は、ドラッグしたときだけ頂点が増えるようにしました。これまでは触れただけ・指が乗っただけで頂点が増えてしまい、そのたびに消す手間がかかっていました", "🗺 登録済みの圃場の色を蛍光イエローから赤に変えました。衛星写真は緑や茶が大半なので、赤のほうが輪郭を追いやすいためです", "🗺 圃場の塗りをさらに薄く、輪郭をより濃くしました。中の作物の様子を見ながら形を確かめられます"]
+}, {
+  ver: "v8.45",
+  date: "2026-08",
+  isNew: false,
+  notes: ["🗺 地図タブで、既に囲んで登録済みの圃場をタップすると、その場で頂点を動かして編集し直せるようになりました。これまでは登録後に形や位置を直す手段がありませんでした。名前・作物・地区も一緒に読み込まれ、「この圃場を保存」で同じ圃場として上書き保存されます(新規の圃場として重複登録されることはありません)"]
+}, {
+  ver: "v8.44",
+  date: "2026-08",
+  isNew: false,
+  notes: ["🧪 農薬データを、アプリに同梱する形から「設定タブから取り込む」方式に変更しました。設定タブの「農薬データ」→「⬇ 農薬データを取り込む」で、あなたのGoogleドライブに置いたデータをこの端末に取り込みます。一度取り込めば、これまでどおり圏外でも登録番号・農薬名・成分名で検索できます", "取り込んだデータは端末内(IndexedDB)に保存されます。記録や圃場の保存領域とは別なので、これまでの保存データを圧迫しません", "取り込みには送信先URLと共有パスワードの設定が必要です。まだ取り込んでいない状態で農薬検索を開くと、その旨の案内が出ます", "データの準備・設置手順は、同梱の README とCode.gsの冒頭コメントに書いてあります"]
+}, {
+  ver: "v8.43",
+  date: "2026-08",
+  isNew: false,
+  notes: ["📐 圃場を囲むとき、頂点を動かしている間も面積の数字がその場で変わるようになりました。指を離すまで待たなくてよいので、実際の面積に合わせて形を調整しやすくなります", "辺の中点の丸を引っぱって頂点を足すときも同じように追従します。線が交差した瞬間の警告表示も、指を離す前に出るようになりました"]
+}, {
+  ver: "v8.42",
+  date: "2026-08",
+  isNew: false,
+  notes: ["🔐 設定タブに「共有パスワード」を追加しました。GAS側に同じ文字列を設定しておくと、その文字列を入れた端末からしか記録を書き込めなくなります(未設定のままでも今までどおり使えます)", "接続テストで共有パスワードが未設定のときは「URLを知る人は誰でも書き込めます」と表示するようにしました", "送信先URLがApps ScriptのURLの形になっていないときに警告を出すようにしました。打ち間違いで別のサーバーへ記録を送ってしまうのを防ぎます(保存自体は止めません)", "🔐 設定タブの共有欄に、実際に送信される項目(圃場名・作物・面積・圃場の位置情報・地区・薬剤・作業記録・記録者名)と、送信先があなたのGoogleスプレッドシートだけであることを明記しました", "📄 CSV書き出しで、圃場名や備考が「=」などで始まっていてもExcelが計算式として扱わないようにしました", "🗺 無料地図の「道路・地名」を国土地理院の標準地図に変更しました。これまで使っていたOpenStreetMapの配信サーバーは、こうしたアプリからの継続利用が認められていないためです。見た目と使い方は変わりません", "📚 農薬検索の画面に、データの出典(FAMIC 農薬登録情報)と「登録情報は変わるので使用前にラベルを確認してください」の注意を常時表示するようにしました", "📋 アグリノート転記の画面に、アグリノートがウォーターセル株式会社の商標である旨を明記しました"]
+}, {
+  ver: "v8.41",
+  date: "2026-08",
+  isNew: false,
+  notes: ["🔒 設定タブの Google Maps APIキーを伏せ字で表示するようにしました。肩越しに見られたり、画面を撮った写真からキーが漏れるのを防ぎます", "👁 目のボタンを押すと一時的に表示できます(打ち間違いの確認用)。設定タブを離れるとまた伏せ字に戻ります"]
+}, {
+  ver: "v8.40",
+  date: "2026-08",
+  isNew: false,
+  notes: ["🐞 Googleマップの読み込みに1回失敗すると、アプリを開き直すか設定で地図を切り替え直すまで復帰できなかった不具合を修正しました", "🔄 読み込みに失敗したときに「再読み込み」ボタンを出すようにしました", "📶 電波が戻ったときと、地図タブに戻ってきたときに自動で読み込みをやり直します", "Googleの地図は開くたびに通信が必要なことを、エラー画面で説明するようにしました(電波のない場所では無料地図をお使いください)"]
+}, {
+  ver: "v8.39",
+  date: "2026-08",
+  isNew: false,
+  notes: ["🗺 一度開いた地図を、他のタブへ移っても残しておくようにしました。タブを行き来しても地図が作り直されないので、戻ったときの表示が速くなり、見ていた場所・拡大率もそのまま保たれます", "💰 Googleマップを使う場合、地図を作るたびに課金対象(Map load)になります。この変更で、アプリを開いている間は原則1回だけになります", "地図タブを一度も開かなければ地図は読み込まれません", "地区の非表示はタブを離れても保たれるようになりました(アプリを開き直すと元に戻ります)"]
+}, {
+  ver: "v8.38",
+  date: "2026-08",
+  isNew: false,
+  notes: ["🗺 住所検索で移動したとき、どこに移動したのかを画面に出すようにしました。住所検索はあいまい一致なので、打った文字と違う場所に飛んでも気づけないおそれがあったためです", "🐞 共有データから読み込んだ記録に水量が入っていないとき、記録欄に「水 NaN L」と出ていた不具合を修正(「—」表示になります)", "🧪 計算部分の自己テスト(86項目)を tools/selftest.cjs に追加しました。面積・薬液量・タンク補給・転記のまとめ方などを、配布する app.js そのままに対して検証できます"]
+}, {
+  ver: "v8.37",
+  date: "2026-08",
+  isNew: false,
+  notes: ["🗺 地図タブに住所・地名で検索して移動できる欄を追加しました。国土地理院の住所検索を使うのでAPIキー不要で、無料地図・Googleマップのどちらでも使えます"]
+}, {
+  ver: "v8.36",
+  date: "2026-08",
+  isNew: false,
+  notes: ["🐞 「面積から一括計算」の予告で、面積が未入力の圃場まで「実績入力済み」として数えていた表示を修正。実績入力済みと面積未入力を分けて出すようになり、ボタンを押した後のメッセージと理由が一致します", "🧹 使われていないコードを整理しました(呼び出されていない薬剤適用の処理2つ、渡されるだけで使われていなかった項目9か所、廃止したコースの見た目の設定、使われていない地図ラベルのCSS)", "🗺 地図の高さを画面に合わせる処理がGoogle版・無料地図版で二重に書かれていたので1つにまとめました。動きは変わりません"]
+}, {
+  ver: "v8.35",
+  date: "2026-08",
+  notes: ["🗺 地図の圃場を1色(蛍光イエロー)に戻しました。登録済みの圃場が地図で分かれば十分なので、作業状況による3色の塗り分けと凡例をやめています", "🗺 地図タブの一覧からも、色見本と「未予定/予定あり/散布済み」の表示を外しました。圃場名と面積だけの見やすい一覧になります", "地区ごとの折りたたみ・検索・表示/非表示の切り替えはそのままです"]
+}, {
+  ver: "v8.34",
+  date: "2026-08",
+  notes: ["📋 「プリセット」タブの名前を「データベース」に変えました", "🧮 面積から薬液量を出す計算を1か所にまとめ、調合タブと作業タブで式も端数処理(0.01L単位)も同じになるようにしました", "🐞 「面積から一括計算」の下に出る予告が、押した結果と食い違っていた不具合を修正。実績入力済みの圃場は上書きされないのに、その圃場の面積まで含めて概算していました(実測では予告339.9Lに対し実際は288.09L)。修正後は対象の圃場だけを実際の値で合計するので、予告と結果が必ず一致します", "🧮 集計バーの「合計薬液量」に「実績 ◯/◯圃場」を添えました。実績を入力した圃場は実散布量で数えるため、予定だけの合計とは差が出ます。その差がどこから来ているのかが分かるようにしています"]
+}, {
+  ver: "v8.33",
+  date: "2026-08",
+  notes: ["🗺 地図の圃場の色を蛍光色にしました。未予定はグレーだと衛星写真に埋もれて見えなかったため蛍光イエローに、予定ありは蛍光シアン、散布済みは蛍光グリーンにし、輪郭線も太くしています", "🗺 未予定だけ塗りを薄くしてあります。大半の圃場が未予定になる日が多いため、同じ濃さだと予定あり・散布済みが埋もれてしまうためです", "🗺 圃場名・作物名・面積の札が出はじめる倍率を1段下げました。これまでは初期表示から1段でも縮小すると札が消えていました", "🐞 圃場名の札の見た目の指定が地図ライブラリ側の指定に負けていて、まったく効いていなかった不具合を修正。白い枠付きの札から、黒地に白文字の読みやすい札になります"]
+}, {
+  ver: "v8.32",
+  date: "2026-08",
+  notes: ["🗺 地図が画面の縦幅いっぱいに自動で広がるようになりました。これまでは画面をスクロールしないと地図の下側が見えない状態でした。端末の回転やアドレスバーの出入りにも追従します", "🗺 「⛶」ボタンを追加。見出しもタブバーも隠して地図だけの全画面にできます(「✕ 全画面をやめる」で戻ります)", "🗺 地図を見ているときは下の圃場一覧を出さないようにしました。一覧は「📋 一覧」に切り替えたときだけ出ます", "🗺 「地図／一覧」の切替を見出しの位置に移し、地図に使える高さを広げました"]
+}, {
+  ver: "v8.31",
+  date: "2026-08",
+  notes: ["🌾 圃場に「地区」を登録できるようにしました。プリセットの圃場一覧・地図タブの一覧が地区ごとの見出しでまとまり、圃場が増えても探しやすくなります", "🚁 作業タブの「圃場を追加」に地区のボタンを追加。地区で絞り込んで「まとめて追加」を押すと、その地区の圃場を一度にこの日のリストへ入れられます", "🗺 地図の圃場を作業日の状況で塗り分けるようにしました(グレー=未予定、青=予定あり、緑=散布済み)。地図の下に凡例が出ます", "🗺 地図タブの一覧を地区ごとに折りたためるようにし、検索欄を追加。地区ごと・圃場ごとに地図の表示/非表示も切り替えられます", "🗺 「📋 一覧」ボタンで地図を隠し、一覧を画面いっぱいに表示できるようにしました", "🚜 圃場コースを廃止しました。役割は「地区でまとめる」と「作業リストの並べ替え」に引き継がれています。登録済みのコース名は圃場の地区として自動で引き継がれ、元のコースのデータも端末に残してあります", "🐞 コース保存時にIDが重複しうる不具合がありましたが、コースの廃止にともない解消しました"]
+}, {
+  ver: "v8.30",
+  date: "2026-08",
+  notes: ["🗺 圃場を囲むときに線が交差していると警告を出し、そのままでは登録できないようにしました。ねじれた形は面積が実際よりはるかに小さく計算され(交点が真ん中なら0a)、その面積が予定薬液量やAgriNoteの転記にそのまま流れていました", "🧮 作業タブの集計バーの「合計薬量」を「合計薬液量」に改名し、集計もAgriNote転記と同じ基準(実績があれば実散布量)に揃えました。これまでは実績を入力した後も予定量で足していたため、転記画面の数字と合いませんでした", "📋 AgriNoteのまとめ方に剤型を加えました。同じ薬剤名・同じ倍率でも水和剤(kg)と乳剤(mL)は単位が違うため、1つにまとめると先に出た方の単位に引きずられていました", "🧪 薬剤マスタの名前の照合を、農薬使用回数と同じ全角・半角の統一ルールに揃えました。半角カナで登録すると同じ薬剤が二重に登録される・剤型が引き継がれない・検索で見つからない、が直ります", "📤 CSV出力で、圃場名や備考にカンマ・改行が入っていると列がずれる不具合を修正", "🐞 まとめ散布で記録したとき、個別に入力していた古いフライト内訳が残って実散布量と食い違う不具合を修正", "☁ 共有データの読み込みで、壊れた形のデータを取り込んでアプリが動かなくなることがないようにしました"]
+}, {
+  ver: "v8.29",
+  date: "2026-08",
+  notes: ["🐞 まとめ散布(連続散布)の面積比按分で、圃場と散布量の組み合わせが入れ替わる不具合を修正。一覧の並びと違う順に圃場をタップして選ぶと、確認画面に出た数字と保存される数字が食い違っていました", "🐞 農薬の使用回数で、半角カナと全角カナの薬剤名が別の薬剤として数えられ、上限の警告が出ないことがある不具合を修正", "🐞 圃場名を変更すると、その圃場の農薬使用回数が変更前と変更後に分かれて数えられる不具合を修正(圃場の登録そのもので数えるようにしました)", "🐞 農薬使用回数の作期の判定を、実績を入力した日ではなく散布した日で行うように修正。後日まとめて実績を入力したとき、前作期の記録が今作期に混ざっていました"]
+}, {
+  ver: "v8.28",
+  date: "2026-08",
+  isNew: false,
+  notes: ["🗺 地図の「圃場を囲む」を作り直しました。頂点をつかんでも動かせない不具合を修正しています", "🐞 頂点をドラッグしても動かなかった原因を修正。ドラッグ中に頂点そのものが作り直されていたため、つかんだ手から外れていました", "✕ 頂点を1つずつ消せるように。頂点をタップすると「✕」に変わり、もう一度タップで削除します(1回の誤タップでは消えません)。作図パネルからも消せます", "➕ 辺の途中に頂点を足せるように。頂点と頂点の間に出る小さな丸をタップ、またはドラッグすると、その位置に頂点が入ります。四角形以外の複雑な形も囲めます", "↩ 「1つ戻す」が、追加だけでなく移動・削除・挿入も1手ずつ戻せるようになりました(最大50手)", "🐞 スマホでドラッグが途中で中断されたとき(画面のスクロールにブラウザが割り込んだ場合など)、作図中の地図が固まって以後何も反映されなくなる不具合を修正"]
+}, {
+  ver: "v8.27",
+  date: "2026-08",
+  isNew: false,
+  notes: ["⛽ 作業タブの各圃場に「累計」を表示。その日に回る順で予定薬液量を上から足していくので、どの圃場まででどれだけ使うのかが一目で分かります", "⛽ タンク容量を超える手前に「⛽ ここで補給(タンク1杯目 180L / 200L)」の区切りを表示。補給の後は累計を数え直し、2杯目・3杯目として続けます", "圃場を並べ替えると累計と補給の位置がその場で計算し直されます", "実績入力済みの圃場は散布も補給も済んでいる前提で累計に入れません(これから回る分だけが分かります)", "⚙ 設定タブに「散布タンク」を新設。タンク容量を変更できます(既定200L)。空欄や0にすると補給の目印は出ず、累計だけを表示します", "1つの圃場だけでタンク容量を超える場合は「⚠ この圃場だけでタンク容量を超えます」と表示します"]
+}, {
+  ver: "v8.26",
+  date: "2026-08",
+  isNew: false,
+  notes: ["🚗 作業タブの各圃場に「🚗 ナビ」を追加。その圃場までのナビをGoogleマップで開けます(地図タブで囲んで登録した圃場の位置を使います)", "🚗 その日の圃場を散布する順に1つずつ回る「順送りナビ」を追加。作業タブの上部に「次の圃場」が出るので、ナビを開いて向かい、実績を入力すると自動で次の圃場に進みます", "「⏭ この圃場は飛ばす」で順番を飛ばせます(飛ばした記録はその日の画面内だけのもので、保存されません。「↩ 飛ばした圃場を戻す」で元に戻せます)", "回る順は作業タブの並び順そのままです。⣿マークのドラッグで並べ替えると、ナビの順番もそのとおりになります", "まだ地図で囲んでいない圃場のナビボタンは薄く表示され、押すと登録方法を案内します"]
+}, {
+  ver: "v8.25",
+  date: "2026-08",
+  isNew: false,
+  notes: ["🐞 データベースタブの「登録番号・名称で検索して登録」で、検索し直しても前の検索結果の行が残り、無関係な薬剤が混ざって表示される不具合を修正", "🐞 同じ農薬が2回以上表示される不具合を修正。農薬データは有効成分ごとに行が分かれているため(例: ベジセイバーはペンチオピラドとTPNの2行)、登録番号ごとに1件へまとめ、成分は「ペンチオピラド・TPN」のように並べて表示します", "🔍 検索結果を「完全一致 → 前方一致 → 部分一致」の順に並べ替え。「ベジセイバー」で検索するとベジセイバーが先頭に出ます", "🔍 候補が多いときの打ち切り(200件)を並べ替えの後に行うように変更。探している薬剤が打ち切りで消える場合があったのを直しました"]
+}, {
+  ver: "v8.24",
+  date: "2026-08",
+  isNew: false,
+  notes: ["📋 作業タブの記録に「アグリノート」ボタンを追加。アグリノートへ手で書き写すための数字を、そのまま貼れる形にまとめて表示します", "「同じ日 × 同じ調合」の記録が1グループにまとまり、アグリノートの1レコードに対応します", "圃場一覧・散布液量の合計・農薬ごとの希釈倍数と使用量を表示し、⧉ボタンで1つずつコピーできます", "使用量はアグリノートと同じ計算(散布液量 ÷ 希釈倍数)で出すので、貼り付けた数字がアグリノート側の自動計算と一致します", "剤型から単位を判断し、粉剤・粒剤・水和剤などは kg、液剤は mL で表示します(アグリノートで単位の警告が出るのを防ぐため)", "同じ圃場に同じ日・同じ調合の記録が2件あるときは、圃場と面積は1回だけ数え、散布液量だけ合算します(アグリノートでは圃場を1回しか選べないため)", "🔢 データベースタブの🧪薬剤に「登録番号・名称で検索して登録」を追加。農薬の登録番号・農薬名・成分名で検索して、そのまま薬剤に登録できます", "農薬の種類と剤型は検索結果から自動で入るため、手で選び直す必要がありません", "農薬データ(約6,300件)はアプリに同梱しているので、圏外でも検索できます", "半角カナで入力しても全角カナの農薬名が見つかります。登録済みの薬剤は「✓登録済」と表示され、二重登録になりません", "🐞 希釈倍数の「16」と「16.0」、半角カナと全角カナの薬剤名が別の調合として扱われ、転記が二度手間になる不具合を修正", "🐞 数値の末尾のゼロを消す処理に誤りがあり、桁によっては「100」が「1」と表示されうる不具合を修正", "🐞 作業日が入っていない記録があると画面が表示できなくなる不具合を修正"]
+}, {
+  ver: "v8.22",
+  date: "2026-08",
+  isNew: false,
+  notes: ["☁ 送信が「作業日で選んでいる日」ぶんだけに限定されました(これまでは未送信のデータが日付に関係なく一斉に送られていました)", "送信ボタン・見出し・画面右上のバッジに日付と件数を表示(例:8月7日(金)の未送信 3件を送信)", "他の日にも未送信が残っているときは、件数と「作業日を切り替えてください」の案内を表示", "電波が戻ったときの自動送信も、選んでいる日ぶんだけを送るように変更", "🎨 「この日の薬剤」パネルを2つのゾーンに色分け。「① 何を撒くか(薬剤)」は青、「② どこに撒くか(圃場)」は緑にして、どちらの操作をしているか一目で分かるように(これまで全体が同じ緑系で工程が読み取りにくかったため)", "🚁 薬剤の適用先をプルダウンからチェックリストに変更。圃場を複数チェックしてまとめて適用できます(1日のうちで場所によって薬剤が変わる場合、チェックを付け替えて何度でも適用できます)", "「未実施すべて」「この日すべて」「選択解除」のボタンで一括選択。開いたときは未実施の圃場が最初から選ばれています", "各行に現在入っている薬剤名と、予定薬液量(実績入力済みなら実散布量)を表示", "🚁 実績入力済みの圃場にも、あとから薬剤を適用できるように。適用先の一覧に✅付きで出ます", "実績入力済みの圃場に適用したときは、予定薬液量ではなく実散布量を基準に薬量を計算します", "あとから適用した薬剤は、次回の送信でスプレッドシートの薬剤欄(薬剤数・薬剤内容・総量・水量)が上書きされます(行は増えません)", "📊 スプレッドシートで散布日ごとに行の背景色が変わるように(5色を循環)", "📊 送信データと列名がズレていた問題の修正用に、Code.gs に fixHeaders() を追加"]
+}, {
+  ver: "v8.21",
+  date: "2026-07",
+  isNew: false,
+  notes: ["🧪 薬剤マスタを単純化。薬剤名・種類・剤型・使用回数の上限だけの名前帳にし、希釈倍率と10aあたり薬量の登録をやめました", "🚁 作業タブに「この日に使用した薬剤」を新設。その日使う薬剤名と希釈倍率をその場で入力して圃場に適用できます(散布水量が変わってもその日の倍率を入れるだけ)", "入力した薬剤はタブを移動しても保持され、日付を変えると空から始まります", "⭐プリセット・↩前回と同じ薬液は「読み込み」として当日の薬剤欄を埋める形になりました", "調合タブは「タンク1杯分の電卓」として役割を明確化", "🧮 調合タブの「↩ この薬液を控える」を廃止。作業タブの「薬剤を圃場に適用」に「🧮 いま調合タブで計算中の薬液」が出るようになり、保存操作なしでそのまま適用できます", "圃場に薬剤を適用すると、自動で「前回薬液」として控えられるように(控え忘れが起きない)", "⚠ 農薬使用回数の上限を薬剤ごとに登録できるように(データベースタブの🧪薬剤)", "⚠ 設定タブに「農薬の使用回数」を新設。作期の開始日を設定すると、その日以降の実績だけを数えます", "🐞 プリセット保存の不具合を修正(空の薬剤行が混ざる・同名で増え続ける・空白名で保存できる・ID採番)", "使われていない旧コード(調合タブの圃場選択の名残)を削除", "集計バーの「残り圃場」を「圃場数」に変更。合計面積・合計薬量も実績入力済みを含めたその日の合計に統一(見出しの「合計」と中身を一致)", "🚁 作業タブの「圃場を検索」を廃止し、「圃場を追加」に統合。「🚜 コースから」と「🌾 圃場を選んで」を切り替えて追加できるように", "「🌾 圃場を選んで」では検索しなくても登録済みの圃場が一覧で出て、タップで追加できるように", "🔄 更新が自動で反映されるように修正(これまではスマホで2回開き直すか、アプリを完全終了しないと切り替わらなかった)", "ホーム画面アプリを前面に戻したときにも新しいバージョンを確認するように", "設定タブに「アプリの更新」を新設。「🔄 最新版に更新する」ボタンで確実に切り替えられます(保存データは消えません)", "🐞 デプロイ直後に更新すると、古いファイルをキャッシュに取り込んでしまう不具合を修正"]
+}, {
+  ver: "v8.20",
+  date: "2026-07",
+  isNew: false,
+  notes: ["🚁 実績入力しても作業タブから消えず、そのまま一覧に残って編集できるように変更", "実績値(散布量・面積・備考)をその場に表示。「✎ 実績を修正」を押すと入力済みの値を復元して編集可能に", "送信が完了した圃場だけ色が変わり「✓送信済」と表示(未送信は「実績入力済(未送信)」)", "実績入力(散布量)の初期値を空欄に変更(誤った数値の入力保存を防止)", "作業タブの圃場名・作物名・面積の編集ボタンが実績入力済みの圃場でも使えるように", "予定薬液量を圃場マスタから廃止。「本日の投下量」入力で計算した当日限りの値のみを使用し、日をまたいだ古い値の誤使用を防止", "投下量が未入力の圃場があるとき、作業タブに常時注意バナーを表示", "データベースの圃場マスタ・作業タブの✎編集から「予定薬液量」欄を削除(面積のみ)", "作業タブ下部の「記録」は一覧表示をやめ、CSV出力・印刷のみに整理", "🔒 地図ラベル(圃場名・作物名)の表示方法を修正し、記号を含む名前でも安全に表示されるように", "APIキーの説明文を修正(Google読み込み時に送信される点を明記)", "APIキー入力欄でブラウザの自動入力候補が出ないように変更", "農薬使用回数警告に「簡易的な目安・作期リセットなし」の注記を追加", "「この端末のデータをすべて消去」に誤タップ防止の二段階確認(「消去」と入力)を追加", "作業リストのドラッグ並べ替えで、つかんでいる圃場名がその場に浮かんで見えるように改善", "並べ替えは右の⣿マークのみで行うように変更し、左の番号に触れて誤って動いてしまわないように修正", "設定タブの各項目をバージョン履歴と同じように開閉式にし、タップするまで折りたたまれているように変更", "🌾 プリセットの圃場「編集」をポップアップ化。画面上部まで戻らずその場で編集できるように変更", "圃場名・面積の変更が、作業タブに入っている同じ圃場にも同時に反映されるように", "🐞 コース一括投入などで作業・圃場のIDが重複し、別の圃場を書き換えてしまう不具合を修正(25圃場で約26%発生)", "使われていない処理(旧並べ替え・旧圃場追加・未使用フラグ)を整理", "🚁 作業タブの実績入力・実績修正をポップアップ化(その場で開くので画面を動かさずに入力できる)", "作業タブの✎圃場編集もポップアップ化", "🗑 作業リストに「選択して削除」を追加。チェックした圃場だけ外す・この日をすべて外すが可能に", "まとめ散布と選択削除は同時に動かないようにし、モードを切り替えると選択がリセットされるように", "🗺 地図タブで下のタブバーが地図に隠れる不具合を修正", "実績入力を散布量のみに簡素化。散布面積は圃場の登録面積が自動で記録されるように(面積の修正は✎から)", "まとめ散布にあった、入力しても記録に反映されない面積欄を削除", "🧪 薬剤を1つずつプリセット登録できるように(薬剤名・種類・剤型・希釈倍率)", "調合タブの📋ボタンから、登録した薬剤を種類・倍率ごとそのまま呼び出せるように(呼び出し後に倍率だけ変更も可能)", "🚜 コースの編集画面を「コースの順番」と「追加できる圃場」に分割。⣿ドラッグで順番の入れ替え、「外す」で除外ができるように", "コース編集に圃場の検索を追加。圃場数が多くても探しやすく", "🐞 コース編集をキャンセルした後に新規作成すると既存コースを上書きしてしまう恐れがあった箇所を修正"]
+}, {
+  ver: "v8.19",
+  date: "2026-07",
+  isNew: false,
+  notes: ["🌐 Google マップに対応(設定タブでLeaflet/Googleを切替可能)", "Google版でも圃場を囲む・頂点ドラッグ・面積計算・ナビが利用可能", "衛星写真+道路名を同時表示(hybridモード)", "APIキーは設定タブで入力し、この端末にのみ保存(ソースコードに含めない設計)", "設定タブに「この端末のデータを消去」ボタンを追加(端末譲渡・売却前に利用)"]
+}, {
+  ver: "v8.18",
+  date: "2026-07",
+  isNew: false,
+  notes: ["🏠 ホームタブを廃止し調合タブに戻す", "⚠ 農薬警告をヘッダー直下の帯に統合(全タブで常時表示)", "地図タブをPC・デスクトップでフルワイド表示に対応", "使い方ガイドをv8.18の構成に完全更新"]
+}, {
+  ver: "v8.17",
+  date: "2026-07",
+  isNew: false,
+  notes: ["バージョン履歴を折りたたみ式に(タップで開閉)", "最新バージョンに「New」バッジを追加"]
+}, {
+  ver: "v8.16",
+  date: "2026-07",
+  isNew: false,
+  notes: ["農薬使用回数警告機能追加(上限3回)", "圃場登録をデータベースタブに一本化"]
+}, {
+  ver: "v8.15",
+  date: "2026-07",
+  isNew: false,
+  notes: ["設定タブに使い方ガイド・バージョン履歴を追加", "地図タブのレスポンシブ改善・OSM切替追加"]
+}, {
+  ver: "v8.14",
+  date: "2026-07",
+  isNew: false,
+  notes: ["作業リストをシンプルに整理(実績入力に変更)", "圃場名を大きく太く・作物名を非表示に"]
+}, {
+  ver: "v8.13",
+  date: "2026-07",
+  isNew: false,
+  notes: ["地図を大きく・最大ズームアップ・頂点ドラッグ調整", "作業リストの並べ替えをドラッグ&ドロップに"]
+}, {
+  ver: "v8.12",
+  date: "2026-07",
+  isNew: false,
+  notes: ["作業タブに薬剤適用(全圃場一括/個別/プリセット)を新設"]
+}, {
+  ver: "v8.11",
+  date: "2026-07",
+  isNew: false,
+  notes: ["🗺 地図タブ新設(衛星写真・圃場登録・ナビ・GPS)"]
+}, {
+  ver: "v8.10",
+  date: "2026-07",
+  isNew: false,
+  notes: ["⚙ 設定タブ追加、送信中止・再開、共有シート方式"]
+}, {
+  ver: "v8.9",
+  date: "2026-07",
+  isNew: false,
+  notes: ["10aあたり投下量から予定薬液量を一括計算"]
+}, {
+  ver: "v8.8",
+  date: "2026-07",
+  isNew: false,
+  notes: ["前回と同じ薬液・未送信バッジ・自動リトライ"]
+}];
+
+// 設定タブ。開いている欄は、画面の新旧を切り替えても残す(v9.67)
 function SettingsTab(p) {
   const [newCrop, setNewCrop] = useState("");
-  // APIキーは肩越しに見られると悪用されるので、既定では伏せて表示する。
-  // 打ち間違いの確認ができないと困るので、目のボタンで一時的に出せるようにする。
-  const [showKey, setShowKey] = useState(false);
- // 共有パスワードの伏せ字を一時的に外す
   const [openSec, setOpenSec] = useState({});
   // 上部の「チームの設定を開く」から来たとき
   useEffect(() => {
@@ -11172,7 +11884,6 @@ function SettingsTab(p) {
     ...s,
     [key]: !s[key]
   }));
-  const [openVer, setOpenVer] = useState({});
   // 普段は使わない設定(送り直し・移行・開発用・タンク・使用回数・全消去など)は既定で隠す(v9.55)
   const [adv, setAdvState] = useState(() => {
     try {
@@ -11187,6 +11898,37 @@ function SettingsTab(p) {
       localStorage.setItem("tankmix:settingsadv", v ? "on" : "off");
     } catch (e) {/* 保存できなくても表示は切り替わる */}
   };
+  // 農薬データの取り込み状態。例:「6,275件・2026-08-23 取り込み」
+  const chemDbStatus = p.chemDbInfo ? Number(p.chemDbInfo.count || 0).toLocaleString() + "件・" + String(p.chemDbInfo.savedAt || "").slice(0, 10) + " 取り込み" : "未取り込み";
+  const props = {
+    ...p,
+    view: {
+      openSec,
+      toggleSec,
+      adv,
+      setAdv,
+      chemDbStatus,
+      newCrop,
+      setNewCrop
+    }
+  };
+  return pickUi(React.createElement(AxSettingsTab, props), React.createElement(SettingsTabOld, props));
+}
+function SettingsTabOld(p) {
+  const {
+    openSec,
+    toggleSec,
+    adv,
+    setAdv,
+    chemDbStatus,
+    newCrop,
+    setNewCrop
+  } = p.view;
+  // APIキーは肩越しに見られると悪用されるので、既定では伏せて表示する。
+  // 打ち間違いの確認ができないと困るので、目のボタンで一時的に出せるようにする。
+  const [showKey, setShowKey] = useState(false);
+ // 共有パスワードの伏せ字を一時的に外す
+  const [openVer, setOpenVer] = useState({});
  // 古い共有方式の開閉
   // 送信・共有カードの中の段見出し。ボタンが6つ並んでいて
   // どれを押せばいいのか分からなかったのを、番号付きの段に分ける。
@@ -11201,8 +11943,6 @@ function SettingsTab(p) {
       borderTop: first ? "none" : "1px solid #E3E8E0"
     }
   }, t);
-  // 農薬データの取り込み状態。例:「6,275件・2026-08-23 取り込み」
-  const chemDbStatus = p.chemDbInfo ? Number(p.chemDbInfo.count || 0).toLocaleString() + "件・" + String(p.chemDbInfo.savedAt || "").slice(0, 10) + " 取り込み" : "未取り込み";
   // v9.48: 見出しだけの箱が11枚並んでいたので、罫線でつないだ1つの一覧にする
   return /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("div", {
     style: S.settingsGroupCap
@@ -11232,9 +11972,9 @@ function SettingsTab(p) {
       fontSize: 12,
       color: "#5b6b60"
     }
-  }, "画面右上のボタンと同じものです"))), adv && (React.createElement("p", {
+  }, SETTINGS_NOTE.shareWhere))), adv && (React.createElement("p", {
     style: S.note
-  }, "オフにすると、この端末は送りも受け取りもしません。記録は今までどおり端末に残り、オンに戻すと圃場と薬剤は自動で送られます(作業予定と実績は作業タブのボタンで送ってください)。アプリを閉じてもこの設定は残ります(常時つないでいる接続は無く、送るときだけ通信しているため、閉じても切断は起きません)。")), secHead("記録者とチーム", !adv), React.createElement("div", {
+  }, SETTINGS_NOTE.share)), secHead("記録者とチーム", !adv), React.createElement("div", {
     style: {
       ...S.areaGrid,
       marginTop: 10
@@ -11272,9 +12012,9 @@ function SettingsTab(p) {
       lineHeight: 1.6,
       color: "#6B4E00"
     }
-  }, "⚠ チームコードを「" + p.teamCodeAtLoad + "」から変えています。前のチームで登録した圃場・作業・薬剤はこの端末に残ったままで、そのまま編集すると新しいチームへ送られます。持ち込みたくなければ、共有をオフにするか、対象の圃場を先に外してください。"))), /*#__PURE__*/React.createElement("p", {
+  }, "⚠ " + teamChangedText(p.teamCodeAtLoad)))), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "チームコードは、一緒に作業する端末で同じ文字列にします。大文字と小文字は区別されます。")))), /*#__PURE__*/adv && React.createElement(React.Fragment, null, React.createElement("div", {
+  }, SETTINGS_NOTE.team)))), /*#__PURE__*/adv && React.createElement(React.Fragment, null, React.createElement("div", {
     style: S.settingsGroupCap
   }, "データのやりとり"), /*#__PURE__*/React.createElement("div", {
     className: "settings-list"
@@ -11310,9 +12050,9 @@ function SettingsTab(p) {
     value: v
   }, PULL_SEC_LABELS[v]))))), adv && (React.createElement("p", {
     style: S.note
-  }, "短くするほど、他の端末の予定や進捗が早く手元に出ます。そのぶん通信の回数は増えます(変わりがなければ中身はほとんど流れません)。まずは30秒で使ってみて、遅ければ短くしてください。画面を裏に回している間と、調合・設定タブを開いている間は取りに行きません。")), adv && (React.createElement("p", {
+  }, SETTINGS_NOTE.pull)), adv && (React.createElement("p", {
     style: S.note
-  }, "圃場と薬剤は、登録・編集・削除した時点で自動的に送られます。このボタンは、圏外だったときの送り直しと、他の端末が入れた分を今すぐ受け取るためのものです。変わったものだけをやりとりするので、他の端末が足した圃場や薬剤を消しません。")), adv && (secHead("作業データの送り直し")), adv && (React.createElement("button", {
+  }, SETTINGS_NOTE.sync)), adv && (secHead("作業データの送り直し")), adv && (React.createElement("button", {
     onClick: () => p.pushPlan(),
     disabled: p.syncing,
     style: {
@@ -11329,9 +12069,9 @@ function SettingsTab(p) {
     }
   }, "🚦 実績を送り直す")), adv && (React.createElement("p", {
     style: S.note
-  }, "作業タブの送信ボタンを押す運用です(v9.38以降、自動では送りません)。ここは圏外だったときの送り直し用です。「作業予定」は登録した圃場(予定)を、「実績」は散布し終えた圃場を送ります。どちらも作業タブのボタンと中身は同じです。")), adv && (React.createElement("p", {
+  }, SETTINGS_NOTE.resend)), adv && (React.createElement("p", {
     style: S.note
-  }, "共有・送信される内容は、圃場名・作物・面積・圃場の位置情報(地図で囲んだ緯度経度)・地区・薬剤・作業記録・記録者名と、この端末を区別するための端末ID(初回起動時に作られる意味のない文字列で、機種や電話番号とは無関係です)です。作業者の現在地は送信しません。送信先は、このアプリ用のSupabaseのデータベースだけです(スプレッドシートへは、チームのGoogleスプレッドシートのスクリプトがそこから写します)。このアプリの作者を含む第三者には送信されません。")))))), /*#__PURE__*/React.createElement("div", {
+  }, SETTINGS_NOTE.privacy)))))), /*#__PURE__*/React.createElement("div", {
     style: S.settingsGroupCap
   }, "記録・表示"), /*#__PURE__*/React.createElement("div", {
     className: "settings-list"
@@ -11364,7 +12104,7 @@ function SettingsTab(p) {
     value: u.key
   }, u.label)))), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "入力は面積=a、薬量=Lで行い、表示だけこの単位に変換されます。1反=10a、1町=100a、1ha=100a。"))), React.createElement("section", {
+  }, SETTINGS_NOTE.unit))), React.createElement("section", {
     style: S.card
   }, collapsibleHead("画面の新旧", openSec.workui, () => toggleSec("workui")), openSec.workui && React.createElement(React.Fragment, null, React.createElement("label", {
     style: S.areaField
@@ -11384,7 +12124,7 @@ function SettingsTab(p) {
     value: "old"
   }, "以前の画面"))), React.createElement("p", {
     style: S.note
-  }, canUseAstryx() ? "この端末だけの設定です。画面の上と下のタブ、薬剤登録・希釈計算、作業予定・進捗確認、防除記録に効きます。ほかのタブは今のところ以前の画面だけです。切り替えても、記録と入力した内容は変わりません。" : "この端末のブラウザは新しい画面に対応していないため、以前の画面を使います。"))), React.createElement("section", {
+  }, canUseAstryx() ? SETTINGS_NOTE.workui : SETTINGS_NOTE.workuiOff))), React.createElement("section", {
     style: S.card
   }, collapsibleHead("作物マスタ(圃場登録時に選べる作物)", openSec.crop, () => toggleSec("crop")), openSec.crop && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     style: {
@@ -11448,7 +12188,7 @@ function SettingsTab(p) {
     className: "num"
   })), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "散布車の水タンクの容量を控えておく欄です。現在の版では、この値を使う表示はありません。")))), adv && (React.createElement("section", {
+  }, SETTINGS_NOTE.tank)))), adv && (React.createElement("section", {
     style: S.card
   }, collapsibleHead("農薬の使用回数", openSec.season, () => toggleSec("season")), openSec.season && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("label", {
     style: S.areaField
@@ -11462,7 +12202,7 @@ function SettingsTab(p) {
     className: "num"
   })), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "この日以降の散布実績だけを農薬の使用回数として数えます。作期が変わったらこの日付を更新すると、カウントが0からやり直しになります(過去の記録は消えません)。使用回数の上限は薬剤ごとに「🧮薬剤登録・希釈計算」タブの「登録薬剤」で登録できます。登録していない薬剤は既定の", CHEM_LIMIT_DEFAULT, "回で警告します。")))), React.createElement("section", {
+  }, SETTINGS_NOTE.season)))), React.createElement("section", {
     style: S.card
   }, collapsibleHead("農薬データ", openSec.chemdb, () => toggleSec("chemdb")), openSec.chemdb && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
     style: S.smallLabel
@@ -11493,13 +12233,13 @@ function SettingsTab(p) {
     }
   }, "🗑 取り込んだデータを削除"), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "農薬の登録番号・名称・成分での検索に使うデータです。先に上の「共有とチーム」でチームコードを入れてから、電波のある場所で取り込んでください。一度取り込めば、以降は圏外でも検索できます。取り込めないときは、管理者にデータが置かれているか確認してください。"), /*#__PURE__*/React.createElement("p", {
+  }, SETTINGS_NOTE.chemdb), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "出典: 独立行政法人農林水産消費安全技術センター(FAMIC)「農薬登録情報ダウンロード」を加工して作成。農薬名は各社の商標または登録商標です。取り込んであるのは特定時点のデータで、登録情報は変わります。使用前に必ずラベルを確認してください。"))), p.excluded && p.excluded.length > 0 && /*#__PURE__*/React.createElement("section", {
+  }, SETTINGS_NOTE.source))), p.excluded && p.excluded.length > 0 && /*#__PURE__*/React.createElement("section", {
     style: S.card
   }, collapsibleHead("この端末で外した圃場(" + p.excluded.length + "件)", openSec.excluded, () => toggleSec("excluded")), openSec.excluded && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "共有データには残っています。この端末の一覧と地図に出さないだけです。"), /*#__PURE__*/React.createElement("button", {
+  }, SETTINGS_NOTE.excluded), /*#__PURE__*/React.createElement("button", {
     onClick: () => {
       if (confirm("外した" + p.excluded.length + "件をすべてこの端末の一覧へ戻しますか？")) p.setExcluded([]);
     },
@@ -11608,7 +12348,7 @@ function SettingsTab(p) {
     }
   }, "✓ 保存済み"), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "Google マップに切り替えると、地図タブで衛星写真と道路・地名を同時に表示できます。APIキーはこの端末の中にだけ保存され、ソースコード(GitHub)には一切含まれません。ただし地図を読み込むたびにGoogleのサーバーへは送信されるため、Google Cloud Consoleでドメイン制限(HTTPリファラー制限)を必ず設定してください。"), /*#__PURE__*/React.createElement("div", {
+  }, SETTINGS_NOTE.map), /*#__PURE__*/React.createElement("div", {
     style: {
       marginTop: 16,
       paddingTop: 14,
@@ -11645,7 +12385,7 @@ function SettingsTab(p) {
     }
   }, "✓ 保存済み"), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "地図を指二本で回したいときだけ入れてください。Google Cloud Console の「マップの管理」でマップIDを新しく作り、種類に「ベクター」を選んで「ローテーション」にチェックを入れたものを貼り付けます(「チルト」は入っていても入っていなくても構いません。このチェックのとおりに効きます)(APIキーと同じプロジェクトで作ってください)。空のままなら今までどおりの地図で、回転はできません。※ 衛星写真をベクター地図で出したときの見え方はこちらでは未検証です。合わなければこの欄を空にして保存すれば戻ります。無料地図(国土地理院)側は回転に対応していません。"))))), /*#__PURE__*/React.createElement("div", {
+  }, SETTINGS_NOTE.mapid))))), /*#__PURE__*/React.createElement("div", {
     style: S.settingsGroupCap
   }, "その他"), /*#__PURE__*/React.createElement("div", {
     className: "settings-list"
@@ -11662,7 +12402,7 @@ function SettingsTab(p) {
     }
   }, "🔄 最新版に更新する"), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "通常は自動で最新版に切り替わりますが、スマホでいつまでも画面が変わらないときはこのボタンを押してください。保存されているデータ(圃場・作業記録・設定・APIキー)は消えません。電波のある場所で実行してください。押すと画面が再読み込みされます。"))), adv && (React.createElement("section", {
+  }, SETTINGS_NOTE.update))), adv && (React.createElement("section", {
     style: S.card
   }, collapsibleHead("データ管理", openSec.data, () => toggleSec("data")), openSec.data && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
     onClick: p.eraseAllData,
@@ -11673,33 +12413,9 @@ function SettingsTab(p) {
     }
   }, "🗑 この端末のデータをすべて消去"), /*#__PURE__*/React.createElement("p", {
     style: S.note
-  }, "圃場・作業記録・APIキーなど、この端末に保存されているすべてのデータを削除します。端末を手放す・譲渡する前に実行してください。送信済みの記録はSupabaseのデータベースに残ります。この操作は取り消せません。誤タップ防止のため、確認ダイアログのあとに「消去」と入力する画面が出ます。")))), React.createElement("section", {
+  }, SETTINGS_NOTE.erase)))), React.createElement("section", {
     style: S.card
-  }, collapsibleHead("使い方ガイド", openSec.guide, () => toggleSec("guide")), openSec.guide && [{
-    title: "📱 画面の上と下",
-    desc: "下のタブは、左から「希釈計算」(薬剤登録・希釈計算)、「作業」(作業予定・進捗確認)、「圃場」(圃場登録・圃場一覧)、「防除記録」、「設定」です。画面右上には「共有中」「チーム未設定」「共有オフ」「圏外」のどれかが出ます。「共有中」以外は赤い字です。押すと、電波・共有・チーム・アプリの版を確かめられ、共有の入切もここで行います。選んでいる作業日に未送信の実績があると「実績送信」が出ます。以前の画面に戻すときは、設定タブの「画面の新旧」で「以前の画面」を選びます。"
-  }, {
-    title: "🧮 薬剤登録・希釈計算タブ(起動画面。以下「調合タブ」)",
-    desc: "アプリを開いたときの最初の画面です。「調合電卓」では、希釈倍率と総量(または面積×10aあたりの散布量)から、水と各薬剤の量を計算します。薬剤欄の「選ぶ」から登録薬剤を呼び出せます。前回と同じ組み合わせは「前回と同じ薬液を読み込む」で入ります。作業タブで決めた薬剤が電卓と違うときは「○月○日の薬剤を使う」が出て、1回で読み込めます。混用の確認をするときは「使用液量の範囲を入れる」を押し、ラベルの使用液量を薬剤ごとに入れます。このタブはタンク1杯分を計算する電卓で、記録に残る薬剤は作業タブの「薬剤」で決めます。「登録薬剤」では、「登録番号・名称で探す」か「手で入れて登録」で、薬剤名・種類・剤型・総使用回数の上限を登録します。一覧の薬剤を押すと、編集と削除ができます。"
-  }, {
-    title: "🚁 作業予定・進捗確認タブ(以下「作業タブ」)",
-    desc: "その日に回る圃場を決め、地図を見ながら実績を入力して送信します。「本日の作業圃場登録」の①圃場 ②薬剤 ③投下量 ④予定を共有 の順に進め、済んだら「圃場を決定して次へ」などのボタンで次の手順が開きます。圃場は「追加」を押した順に入り、地区を選ぶとまとめて追加できます。薬剤は「前回と同じ薬液を使う」「登録薬剤から」「手入力で追加」のどれかで入れ、希釈倍率を確かめます。投下量(L/10a)を入れて「面積から計算して次へ」を押すと、圃場ごとの予定薬液量(面積÷10×投下量)が出ます。④の「作業予定を共有」で、他の端末にも予定が届きます。現場の操作は「作業圃場(地図)」で行います。圃場をタップして「🚗 この圃場へナビ」「✓ 散布済にする」「🚁 実績入力」「− 本日の作業から外す」を選びます。実績入力では散布量を入れます。散布面積は圃場に登録された面積が記録されるので、直すときは圃場一覧の「編集」を使ってください。地図の色は、緑=実施済、赤=未実施、青=前日までに済、黄=対象外です。「✓ 散布済にする」は、予定の散布量をそのまま実散布量として記録します。実際の量が違うときは「🚁 実績を直す」で直してください。前日のやり残しは「直近2日のやり残し ◯圃場を引き継ぐ」で今日に入れられます(薬剤と投下量は入れ直してください)。作業後は「実績を送信」を押します。いちばん下の「記録の書き出し」から、アグリノート転記・CSV出力・印刷ができます。使いにくいときは、設定タブの「画面の新旧」で以前の画面に戻せます。切り替えても記録は変わりません(以前の画面では、ボタンの名前と並びが少し違います)。現在地は地図に出すためだけに使い、チームの端末・データベース・スプレッドシートには送りません(地図の表示では国土地理院やGoogleと通信します)。"
-  }, {
-    title: "🗺 圃場登録・圃場一覧タブ(以下「地図タブ」)",
-    desc: "衛星写真上で圃場を囲んで登録できます。地図エンジンは設定タブで「無料地図(Leaflet)」と「Google マップ」を切り替えられます(既定は無料地図)。どちらで登録した圃場も共通のデータとして扱われ、エンジンを切り替えても圃場は消えません。「✏ 圃場を囲む」を押してから地図をタップすると頂点が打たれ、打った点はドラッグで位置調整できます。作図パネルの「頂点を追加」をOFFにすると、地図をタップしても頂点が増えません。形を整えている最中に地図を触って離れた場所に点ができるのを防げます(登録済みの圃場をタップして編集を始めたときは最初からOFFです)。頂点を消すときは「🗑 頂点を消す」をONにしてから頂点をタップします。ONの間は全部の頂点が✕になり、タップしたものがその場で消えます(ONの間は「頂点を追加」は自動でOFFになります)。頂点と頂点の間に出る小さな丸をドラッグすると、その辺の途中に頂点を足せるので、四角形以外の形も囲めます(触れただけでは増えません。形を確かめたいときに誤って頂点が増えないようにしてあります)。「↩ 1つ戻す」は追加・移動・削除・挿入を1手ずつ戻せます。3点以上打つと面積が自動計算されます。圃場名を入力して「この圃場を登録」で保存すると圃場マスタにも自動登録されます。無料地図では国土地理院の衛星写真と国土地理院の標準地図(道路・地名)を、Googleマップでは衛星写真と道路・地名を同時表示(hybrid)と地図表示を切り替えられます。「📍 現在地」でGPS位置を地図に表示できます。「🔍 住所・地名を入力して地図を移動」に住所や地名を入れると、その場所へ地図がジャンプします(国土地理院の住所検索を使うためAPIキー不要で、無料地図・Googleマップの両方で使えます)。PC・タブレットでは地図がフルワイドで大きく表示されます。「🚗 ナビ」でGoogleマップアプリのナビが起動します。登録済みの圃場は赤い輪郭で表示されます。衛星写真は緑や茶が大半なので、赤が最も輪郭を追いやすいためです。中の作物の様子が見えるよう、塗りは薄く輪郭は濃くしてあります。拡大すると圃場名・作物名・面積の札が出ます。地図は画面の縦幅いっぱいに自動で広がるので、スクロールせずに全体を見られます。「⛶」を押すと見出しやタブバーも隠して完全な全画面になります。全画面で作図していないときは下の帯に「✏ 圃場を囲む」と「✕ 全画面」が出るので、全画面のまま次の圃場を囲めます(登録した圃場をタップすれば、全画面のまま形を直せます)。作図中は右上の「✕ 全画面をやめる」で戻ります。圃場の一覧は上の「圃場一覧」に切り替えると出ます。一覧は地区ごとに折りたためて検索もでき、見出しの「👁 表示中」を押すとその地区を地図から一時的に消せます(端末には保存されないので、アプリを開き直すと元に戻ります)。各行の👁でも1圃場ずつ切り替えられます。Googleマップを使うには設定タブでAPIキーの登録が必要です。"
-  }, {
-    title: "📖 防除記録タブ",
-    desc: "散布済の記録を一覧で見るタブです。「絞り込み」を押すと、チーム・期間(今シーズン/今月/全期間/期間を指定)・圃場・薬剤名で絞れます。閉じていても、今の条件が1行で出ます。その下に、散布回数・圃場数・合計面積・散布量と、薬剤ごとの使用量が出ます。圃場名を押すと、その圃場の履歴になり、薬剤ごとの使用回数を上限と並べて確かめられます。上限に達した薬剤は赤で出ます。スマホでは日付ごとに、パソコンなど幅の広い画面では表で出します。「CSV」で書き出し、「印刷」で紙やPDFにできます(どちらも、絞り込んだ記録を全件出します)。別のチームコードを入れると、そのチームの記録を読み込んで表示します(記録はこの端末に保存しませんが、入力したコードは選択肢に残ります)。0件のときはコードの打ち間違いを確かめてください。"
-  }, {
-    title: "📋 圃場マスタ・薬剤マスタの置き場所",
-    desc: "圃場の一覧は地図タブの「圃場一覧」、薬剤の一覧は調合タブの「登録薬剤」にあります。圃場は地図で「✏ 圃場を囲む」から登録し、圃場一覧で編集・削除します。圃場名・作物名・面積・地区を登録します。「地区」は圃場をまとめる任意の名前で、一覧の見出しや作業タブの一括追加に使います。薬剤は「登録薬剤」で登録するほか、作業タブで使うと自動で貯まります。「総使用回数の上限」を登録すると、上限に近づいたときに画面の上に警告が出ます(未登録のときの3回は仮の値です。必ず製品ラベルの総使用回数を登録してください)。"
-  }, {
-    title: "⚙ 設定タブ",
-    desc: "「共有とチーム」で記録者名とチームコードを入れます。同じチームコードの端末どうしで記録を共有します。チームコードを知っている人は記録を読み書きできるので、推測されにくい文字列にしてください。ほかに、表示単位(面積 a/ha/反/町、薬量 L/mL/kg/g)、作物マスタ、農薬データの取り込み、地図の設定、アプリの更新ができます。「詳しい設定を表示」を押すと、送り直し・接続テスト・農薬の使用回数の作期・データの全消去などが出ます。"
-  }, {
-    title: "📡 送信とバックアップ",
-    desc: "圃場と薬剤は、登録・編集・削除した時点で自動で送られます。ただし圏外やチームコードを入れる前に登録した分は、あとから自動では送り直されません。電波のある所で、設定タブの「詳しい設定を表示」→「同期と送り直し」→「🔁 今すぐ同期する」を押してください。作業予定と実績は自動では送られません。作業前は「☁ 作業予定を共有」、散布後は「☁ 実績を送信」を押してください。圏外でも記録は端末に残るので、電波が戻ってから押せば送れます。送った記録はSupabaseのデータベースに入り、Googleスプレッドシートの控えへは1時間ごとに写ります。作業予定と実績を送り直したいときは、設定タブの「詳しい設定を表示」→「同期と送り直し」を使います。"
-  }].map((item, i) => /*#__PURE__*/React.createElement("div", {
+  }, collapsibleHead("使い方ガイド", openSec.guide, () => toggleSec("guide")), openSec.guide && APP_GUIDE.map((item, i) => /*#__PURE__*/React.createElement("div", {
     key: i,
     style: {
       marginBottom: 14,
@@ -11721,584 +12437,7 @@ function SettingsTab(p) {
     }
   }, item.desc)))), React.createElement("section", {
     style: S.card
-  }, collapsibleHead("バージョン履歴", openSec.history, () => toggleSec("history")), openSec.history && [{
-    ver: "v9.01",
-    date: "2026-08",
-    isNew: true,
-    notes: [
-      "⚡ 札を出しているときの重さを直しました。札の作り方を変え、**170枚で 886ms → 17ms(52倍)** になりました(ブラウザで実測)",
-      "🔍 原因: Leaflet の札(ツールチップ)は中央に寄せるために1枚ごとに自分の大きさをブラウザに測らせていました。枚数が増えると二乗的に遅くなります(30枚 65ms / 60枚 244ms / 128枚 995ms)。大きさを測らせない作り方に変えました(30枚 2.3ms / 60枚 6.3ms / 128枚 11.4ms)",
-      "※ 見た目は変わっていません。進捗地図と圃場登録タブの両方に入っています",
-      "📅 進捗地図がさかのぼる日数を 3日 → **2日(今日と前日)** にしました。青(前日までに済)に出るのも、「やり残しを引き継ぐ」の対象も、前日1日だけになります",
-      "🧪 検査を 496 → 503 件に増やしました"
-    ]
-  }, {
-    ver: "v9.00",
-    date: "2026-08",
-    notes: [
-      "🏷 札を出す倍率を、圃場の広さで分けました。大きい圃場(30a以上)は今までどおり、中くらい(10～30a)はもう一段、小さい圃場(10a未満)はもう二段寄ってから出ます",
-      "🔍 引いた状態では、札のほうが圃場より大きくなっていました。倍率15では 5a の圃場は一辺 5.6px、5a の圃場に 60～90px の札が付くため、隣と重なってどれがどれか分からなくなっていました",
-      "🔤 札の文字の大きさも広さで変えました(大 13px / 中 12px / 小 11px)。寄ったときに、どれが大きな圃場かが一目で分かります",
-      "※ 面積を登録していない圃場は「大」扱いで、今までどおり出ます。寄っても名前が出ない圃場ができないようにしています",
-      "※ 進捗地図と圃場登録タブの地図の両方に入れてあります。札が出始める倍率は地図ごとに違うので(進捗地図は15、圃場登録は16)、それぞれの基準から中は1段、小は2段寄ってからになります",
-      "🧪 検査を 466 → 496 件に増やしました"
-    ]
-  }, {
-    ver: "v8.99",
-    date: "2026-08",
-    notes: [
-      "🐞 端末ごとに違う作業者名が出ていた不具合を直しました。作業を送るときに、すでに付いている記録者名をその端末の名前で上書きしていたためです",
-      "🔍 具体例: A が済ませた圃場を B が受け取り、B が数量を直すと、サーバーの名前が B に入れ替わりました。B の手元は A のままなので、A の画面には B、B の画面には A が出る状態になっていました",
-      "👤 今後は「実施済みを押したとき」に一度だけ名前を付け、あとはそのまま運びます。数量を直しても変わりません。取り消したときは名前も消え、押し直した人の名前になります",
-      "⚠ すでにサーバーに入っている間違った名前は自動では直りません。その圃場の「散布済」を一度取り消して押し直すと、押した人の名前になります",
-      "🗑 設定タブの「☁↑ 端末→共有へ保存」を外しました。全データを1つのセル(上限 45,000文字)に入れる作りで、170圃場なら1日ぶんで 96,587文字(実測)になり、押しても必ず失敗していました。「☁↓ 共有→端末へ読込」は残してあります",
-      "🧪 検査を 452 → 466 件に増やしました"
-    ]
-  }, {
-    ver: "v8.98",
-    date: "2026-08",
-    notes: [
-      "⚡ 進捗の取得と差分取得が、毎回「作業」シートを全部読んでいたのをやめました。日付の列を先に見て、要る行だけを読みます。170圃場を100日使った想定で 408,000セル → 29,264セル(実測)。シーズン後半に進捗地図が重くなるのを防ぎます",
-      "⚡ 台帳(防除記録)への送信をまとめ送りにしました。170圃場に実績を入れた日は、従来 340回の往復を順番に待っていましたが、7回になります。※スプレッドシート側の Code.gs を差し替えて再デプロイしてください(古いままでも自動で従来の1件ずつに戻ります)",
-      "👤 札に出す名前を「最後に実施済みを押した人」に変えました(v8.97 は「先に済ませた人」でした)",
-      "🧮 記録者ごとの実績表が「作業リストを開く」の中に入っていて見つからなかったのを、地図の下に常に出すようにしました",
-      "🧪 検査を 436 → 452 件、シート側を 135 → 162 件に増やしました"
-    ]
-  }, {
-    ver: "v8.97",
-    date: "2026-08",
-    notes: [
-      "👤 進捗地図の札に、散布を済ませた人の名前を出すようにしました。実施済(緑)と前日までに済(青)のときだけ出ます。未実施には名前が入っていないので出しません",
-      "🐞 これまで吹き出しに出ていた記録者名が、他の端末がやった作業でも自分の名前になっていた不具合を直しました。受け取った名前をこの端末の記録者名で上書きしていました",
-      "🕑 同じ日に2人が同じ圃場を済ませたときは、先に済ませたほうの名前を出します。これまでは実績の日付しか保存しておらず先後を決められなかったので、刻まで保存するようにしました。※スプレッドシート側の Code.gs を差し替えて再デプロイしてください",
-      "🧮 作業タブの「記録」に、その日の実績を記録者ごとにまとめた表(圃場数・合計面積・合計散布量)を追加しました。「CSV」で書き出せます。分ける鍵は各端末の「記録者名」なので、表記が違うと別の行になります",
-      "🐞 「作業」シートの実績入力日時の列だけ書式を固定していなかったのを直しました。入れた日付がシート側で日付型に変換されていました",
-      "🧪 検査を 411 件 → 432 件、シート側を 127 件 → 135 件に増やしました"
-    ]
-  }, {
-    ver: "v8.96",
-    date: "2026-08",
-    notes: [
-      "🐞 v8.95 の不具合を修正しました。進捗地図で圃場をタップしても「✓ 散布済にする」が出ない、押しても色が変わらない、という状態でした。現場でご迷惑をおかけしました",
-      "🔍 原因: v8.95 で進捗の取得範囲を3日に広げたとき、吹き出しが対象の作業を探す条件まで3日前になっていました。引き継いで今日入れた圃場は3日前に作業が無いのでボタンが出ず、出た圃場でも3日前の作業の実績が変わるだけで今日の色は動きませんでした",
-      "🧪 見逃した理由: 吹き出しがどの作業を選ぶかを、これまで一度も検査していませんでした。今回その選び方を切り出して検査を12件足しています。壊れた状態に戻すと8件落ちることを確認しました",
-      "🔧 あわせて、この日の作業件数と「サーバーから外す」の確認文も3日前を指していたのを直しました"
-    ]
-  }, {
-    ver: "v8.95",
-    date: "2026-08",
-    notes: [
-      "🔵 進捗地図に「前日までに済」(青)を足しました。今日の作業に入っていなくても、直近3日のうちに散布し終えた圃場は青で出ます。170圃場を数日かけて回るとき、済んだ場所へまた向かわずに済みます",
-      "↩ 作業タブの「圃場を追加」に「↩ 直近3日のやり残し ◯圃場を引き継ぐ」を足しました。前の日に済んでいない圃場だけを、その日のリストに入れます。押す前に件数と圃場名を出します",
-      "🧪 引き継ぐのは圃場だけです。薬剤と投下量は空で始まります。希釈倍率はその日の投下量で決まる作りなので、前日の値をそのまま使うと用量を外します。入れ直しは「↩ 前回と同じ薬液」で1押しです",
-      "📗 前の日の記録はそのまま残ります。引き継いでも前日の地図は前日のままです",
-      "⚠ 同じ日に同じ圃場を2件入れて片方だけ済ませた場合、その圃場は引き継ぎの対象になりません(一度は撒いた圃場と見なすため)。必要なら手で足してください",
-      "※ スプレッドシート側(Code.gs)の差し替えは不要です。日付の範囲で取る仕組みは元から入っていました"
-    ]
-  }, {
-    ver: "v8.94",
-    date: "2026-08",
-    notes: [
-      "📍 現在地が出ていないとき、進捗地図に「📍 位置情報を使う」が出るようになりました。押すと位置情報の確認が出ます。許可すればその場で現在地が出ます",
-      "🐞 一度「許可しない」を選ぶと、端末の設定で許可し直してもアプリを開き直すまで現在地が出ませんでした。断られた時点で測位を止めたきり、始め直していなかったためです。許可された時点で始め直します",
-      "⚠ すでに拒否している場合、ブラウザは二度と確認を出しません。その場合は「⚠ 位置情報が拒否されています」と出て、端末の設定から戻す案内をします",
-      "📍 全画面の📍も、現在地が出ていないときは許可を求める側に回ります。押しても何も起きない状態をなくすためです",
-      "※ 現在地が出ているときは何も出しません(青い丸が出ていることが答えなので)"
-    ]
-  }, {
-    ver: "v8.93",
-    date: "2026-08",
-    notes: [
-      "📱 全画面のボタンを、地図の右わきに縦一列で置きました。絵文字だけの小さなボタン4つです(✕ 全画面をやめる ／ 📍 現在地 ／ ⊙ 今日の圃場 ／ 🏷 札の出し入れ)",
-      "🔍 原因が分かりました。iPhoneでは見出しとタブバーが全画面の覆いより手前に描かれるため、画面の上下に置いたボタンはその裏に回ります。上端に置いたv8.89も、下端に置いたv8.90〜8.92も、これで見えなくなっていました",
-      "📐 その状況を作って確かめました。上端・下端に置いたものはどれも押せず(手前にヘッダーやタブバーのボタンがいる)、右わきに置いたものは4つとも押せます。393x852(iPhone15相当)・360x780・852x393(横向き)・1280x720で確認しています",
-      "※ ボタンが小さいので、長押しすると名前が出ます"
-    ]
-  }, {
-    ver: "v8.92",
-    date: "2026-08",
-    notes: [
-      "📱 iPhone15の全画面でボタンが出ない件に手を入れました。画面に貼り付ける置き方(position:fixed)をやめ、地図の下に場所を取って並べる形にしました。場所を実際に占めるので、画面外や何かの裏へ押し出されようがありません",
-      "⚠ この症状は手元で再現できていません。原因を突き止めたのではなく、原因になりうる仕組みそのものをやめた形です。直っているかは実機で確かめてください",
-      "📐 393x852(iPhone15相当)・360x780・768x1024・852x393(横向き)で、4つとも画面内に出ることを確かめています"
-    ]
-  }, {
-    ver: "v8.91",
-    date: "2026-08",
-    notes: [
-      "⚡ 進捗地図の45秒ごとの取り直しで、変わった圃場だけを描き直すようにしました。これまでは中身が1つも変わっていなくても全部作り直しており、そのたびに画面が止まっていました",
-      "⚡ 実測で200圃場のとき、1回あたり 173.7ms → 0.40ms(何も変わっていないとき)になります。1枚だけ散布済になった場合でもその1枚しか触りません",
-      "🏷 これで札を出したままでも引っかかりにくくなります。「🏷 札なし」はこれまでどおり使えます",
-      "※ 色・吹き出しの中身(実散布量・記録者・入力日)・圃場の出入り・面積の単位・札の切替は、すべて変化として拾います。拾い漏らすと「届いているのに地図が変わらない」になるため、検査を21件足しました"
-    ]
-  }, {
-    ver: "v8.90",
-    date: "2026-08",
-    notes: [
-      "📱 全画面のときの操作ボタンを、右上から下の帯に移しました。スマホで上の2つが見出しの裏に回って押せなくなっていました",
-      "📐 360px幅(狭い部類のスマホ)・375px・タブレット(768px)・PC(1280px)・横向き(375x390)の5つで、4つとも画面内に収まることを確かめています",
-      "👆 ボタンの高さは45pxあり、指で押す的として十分な大きさを確保しています",
-      "※ 「⊙ 今日の圃場へ」は幅の都合で「⊙ 今日の圃場」になりました。働きは同じです"
-    ]
-  }, {
-    ver: "v8.89",
-    date: "2026-08",
-    notes: [
-      "🏷 進捗地図に「🏷 札あり / 🏷 札なし」を付けました。圃場名と面積の札を消せます。全画面でも右上から切り替えられます",
-      "🐢 札は見た目ほど安くありません。進捗地図は45秒ごとに全部描き直しますが、PCでの実測で200圃場のとき、札なし 3.5ms に対し札あり 173.7ms かかります(50圃場で 1.4ms→28.2ms、400圃場で 7.6ms→537.5ms)。圃場数に対して加速度的に増え、スマホはこれより数倍遅くなります",
-      "※ 札を消しても、圃場をタップすれば名前・面積・実績はこれまでどおり吹き出しに出ます",
-      "🔧 選んだ状態は端末に残ります(既定は札あり)"
-    ]
-  }, {
-    ver: "v8.88",
-    date: "2026-08",
-    notes: [
-      "📍 進捗地図に現在地を出しっぱなしにしました。これまでは「📍 現在地」を押した瞬間だけ測っていましたが、散布中に見たいのは「自分がいま、どの圃場にいるか」で、それは歩いている間ずっと要ります",
-      "📍 印のまわりの薄い円は測位の精度です。円が大きいときは位置がずれている可能性があります",
-      "📍 追いかけて地図を動かすことはしません。少し先の圃場を見ようとするたびに引き戻されると使えないためです。寄せたいときは「📍 現在地」を押してください",
-      "📍 全画面でも「📍 現在地」と「⊙ 今日の圃場へ」を押せるようにしました。全画面にすると上のツールバーごと隠れて、押したい場面なのに手が届きませんでした",
-      "🔋 進捗地図を閉じると測位を止めます。開いている間だけ動きます",
-      "📍 位置情報はこれまでどおり地図に出すためだけに使い、スプレッドシートにも他の端末にも送信しません"
-    ]
-  }, {
-    ver: "v8.87",
-    date: "2026-08",
-    notes: [
-      "☁ 共有をオフからオンに戻したとき、送信より先に受信が走っていたのを直しました。押し込みは1.5秒待つ作りで、受け取りだけ即座に走っていたためです",
-      "※ オフの間にためた変更が消えることはありませんが、送信のきっかけを失って次の編集まで残っていました"
-    ]
-  }, {
-    ver: "v8.86",
-    date: "2026-08",
-    notes: [
-      "🆔 同じ日・同じ圃場の2件目(午前と午後で分けた等)を、2台が同時に作ると片方が消えていたのを直しました。連番をその端末の中だけで数えていたため、どちらも「2件目」になってIDが衝突していました",
-      "※ 1件目はこれまでどおり端末をまたいで1件にまとまります。2件目以降だけ端末で分かれます",
-      "※ 既にある作業のIDは変わりません。過去の記録も台帳もそのままです"
-    ]
-  }, {
-    ver: "v8.85",
-    date: "2026-08",
-    notes: [
-      "👥 「防除記録」シートを記録IDだけで探していたため、別チームが同じ日に同じ圃場を入れると互いの行を書き換えていたのを直しました。チームコードの列が増えます",
-      "※ スプレッドシート側の Code.gs を差し替えて再デプロイしてください",
-      "※ これまでに書かれた行はチーム欄が空のまま出ます。散布済にする・取り消すたびに1行ずつ埋まります",
-      "☁ 受信の取りこぼしを塞ぎました。他の端末が送っている最中にこちらが受け取ると、その1件が二度と配られないことがありました。受信の基準時刻を少し手前に取り、書き込み中だったものを次回もう一度配ります",
-      "※ 送信が2分を超えて長引く場合は、それでも取りこぼす余地が残ります(完全ではありません)",
-      "🧪 検査を 178件 → 199件、GAS側を 100件 → 127件 に増やしました"
-    ]
-  }, {
-    ver: "v8.84",
-    date: "2026-08",
-    notes: [
-      "⚠ 端末の保存領域がいっぱいで保存できなかったときに、赤い帯を出すようにしました。これまでは黙って失敗しており、画面には入ったように見えて、アプリを開き直して初めて消えているのに気づく状態でした",
-      "※ 帯は自分で閉じるまで消えません。失うのがその日の作業なので、一瞬の表示だと見逃します",
-      "📄 CSVの書き出しで、固形剤の量が「mL」になっていたのを「g」に直しました。画面は v8.78 で切り替えたのに、CSVだけ残っていました",
-      "※ 数値自体は変わりません(1mL = 1g で計算しています)。ただし渡された人が粉剤を計量カップで量ると量が狂います。粉は必ずはかりで量ってください",
-      "🧪 端末側の検査を 171件 → 178件 に増やしました"
-    ]
-  }, {
-    ver: "v8.83",
-    date: "2026-08",
-    notes: [
-      "🚦 進捗地図の色を、圃場単位ではなく作業単位で数えるようにしました。同じ圃場にその日の作業が2件あるとき、前は片方が済んだ時点で緑になっていました",
-      "⚠ 実績を入れた圃場を「＋「〇〇」の○圃場をまとめて追加」でもう一度入れると起きていました。午前と午後で分けて撒く日に、残りが緑で隠れます。緑は「終わった」と読まれるので、赤が余分に出るのと違って危ない側でした",
-      "📍 地図の吹き出しに「この日の作業 ○件（○件済）」を出しました(2件以上のときだけ)。地図は圃場単位で塗るため、色だけでは何件残っているかが見えません",
-      "✓ 吹き出しの「散布済にする」「実績入力」が、まだ済んでいない作業を先に拾うようになりました。前は先頭の1件を決め打ちで取っていたため、2件目に手が届きませんでした",
-      "※ 散布済のチェックを外したときに緑のまま戻らなかったのも、同じ理屈でした。こちらも直っています",
-      "🧪 端末側の検査を 161件 → 171件 に増やしました"
-    ]
-  }, {
-    ver: "v8.82",
-    date: "2026-08",
-    notes: [
-      "📖 使い方ガイドと画面の案内が、無くなったタブを指していたのを直しました。v8.61 で「データベースタブ」をなくしたあとも、ガイドにはその節が丸ごと残っていました",
-      "⚠ 圃場が0件のときに出る案内が「データベースタブの🌾圃場で登録してください」のままでした。初めて使う人が最初に見る画面です",
-      "📡 送信の説明を実際の動きに合わせました。台帳(防除記録)への送信はその日ぶんだけ・手動ですが、ガイドは「全データを送信」「電波が戻ると自動で再送」と書いていました",
-      "※ 文言だけの変更です。計算・送受信・データは変わっていません"
-    ]
-  }, {
-    ver: "v8.81",
-    date: "2026-08",
-    notes: [
-      "🧹 削除した作業・圃場・薬剤の行を、30日過ぎたらシートから捨てるようにしました。削除しても行自体は残る作りなので、放っておくと増え続けます",
-      "※ 30日は「削除を他の端末に伝えるための猟予期間」です。1ヶ月以上アプリを開かない端末があると、その端末が古い作業を押し戻すことがあります",
-      "🧪 GASの検査を 94件 → 100件 に増やしました"
-    ]
-  }, {
-    ver: "v8.80",
-    date: "2026-08",
-    isNew: true,
-    notes: [
-      "🐞 進捗地図が赤いまま戻らない原因を見つけました。シートの行数が上限(既定1000行)に達しており、送信が丸ごと例外で落ちていました",
-      "⚠ 進捗の送信は「新しい作業＋削除の墓標」を1回で送るため、満杯になると削除まで一緒に失敗します。これが「何度直しても未実施が消えない」の正体でした",
-      "🔧 送信の前にシートの行を伸ばすようにしました(Code.gs)",
-      "🧹 この端末に無いのにサーバーに残っている作業を、進捗地図から外せるようにしました。これまでは端末から作業が消えた時点で、アプリから二度と触れませんでした",
-      "※ スプレッドシートの Code.gs を差し替えて再デプロイしてください。アプリ側だけ更新しても直りません",
-      "🧪 GASの検査を 88件 → 94件 に増やしました(行数上限を再現する形を追加)"
-    ]
-  }, {
-    ver: "v8.79",
-    date: "2026-08",
-    isNew: true,
-    notes: [
-      "🚗 進捗地図で圃場をタップしたときの吹き出しに「🚗 この圃場へナビ」を追加しました。現場は「向かう → 撒く → 記録」の順なので先頭に置いてあります",
-      "※ 作業リストの「🚗 ナビ」と同じで、Googleマップのナビを現在地から目的地へ開きます。地図で囲んでいない圃場はボタンが薄くなり、登録方法を案内します"
-    ]
-  }, {
-    ver: "v8.78",
-    date: "2026-08",
-    isNew: true,
-    notes: [
-      "🐞 削除が他の端末に伝わらない不具合を直しました。送信中に外した圃場の削除が一緒に捨てられていました",
-      "🐞 外した作業を入れ直すと、古い削除が追いかけてきて消す不具合を直しました。薬剤を同じ名前で登録し直したときも同じでした",
-      "🐞 実績メモが、自分で送った行を受け取り直したときに空になる不具合を直しました",
-      "⚖ 水和剤・顕粒水和剤・水溶剤・粒剤などの固形剤を「g」表示にしました。これまで画面は「mL」、アグリノート転記は「kg」で食い違っていました(数値自体は同じです)",
-      "🐞 チームコードを変えたとき、新しいチームに前からあるデータが届かない不具合を直しました",
-      "⚠ チームコードを変えても、前のチームで登録した圃場・作業・薬剤は端末に残ります。設定タブに警告を出すようにしました(勝手には消しません)",
-      "🧪 検査を 137件 → 152件 に増やしました"
-    ]
-  }, {
-    ver: "v8.77",
-    date: "2026-08",
-    isNew: true,
-    notes: [
-      "🐞 スプレッドシートの行を探す鍵を「チーム＋ID」にしました。IDだけで探していたため、チームの違う行を上書きしてしまうことがありました",
-      "⚠ 具体的には(1)端末のチームコードを変えたあとに作業を触ると、前のチームの行が新しいチームへ移ってしまう (2)別のチームが同じ日に同じ圃場を入れると互いの行を消し合う、の2つです。(2)は v8.73 で作業IDを「日付＋圃場ID」から決めたことで起きるようになったものです",
-      "※ スプレッドシート側の Code.gs を差し替えて再デプロイしてください。アプリ側だけ更新しても直りません",
-      "🧪 チームが違えば同じIDでも別の行になることを確かめるテストを追加しました(GASテスト 83件 → 88件)"
-    ]
-  }, {
-    ver: "v8.76",
-    date: "2026-08",
-    notes: ["🌾 「⚙ 今日の準備」を「本日の作業圃場登録」に名前を変えました", "🗑 「🗑 この日をすべて外す」を、作業リストの中から「本日の作業圃場登録」の中へ移しました。登録する場所とやり直す場所が同じになります。一覧を開く必要はありません"]
-  }, {
-    ver: "v8.75",
-    date: "2026-08",
-    notes: ["🐞 進捗地図が、圃場タブを一度開くまで白いままになる不具合を直しました。地図を作る処理が1回限りで、最初の読み込みに失敗すると二度とやり直さなかったためです。圃場タブを開くとそちらのやり直しで地図の部品が揃い、戻ってきたときに初めて出ていました", "🗺 今は進捗地図自身がやり直します。読み込めなければ4秒後に、地図ができていなければ2.5秒後に、自分でもう一度作ります(無料地図・Googleマップの両方)"]
-  }, {
-    ver: "v8.74",
-    date: "2026-08",
-    notes: [
-      "🚦 作業タブを進捗地図に一本化しました。「📋 作業一覧 / 🚦 進捗地図」の切替をなくし、地図を常に出します",
-      "🚁 実績入力も地図から開けます。圃場をタップして「🚁 実績入力」(入力済みなら「🚁 実績を直す」)。吹き出しから、追加・外す・散布済・実績入力の4つができます",
-      "📋 順送りナビ・並べ替え・まとめ散布・タンク補給の区切り・実績の一括入力・アグリノート転記・CSV・印刷は消していません。地図の下の「📋 作業リストを開く」に畳んであります(既定は閉じています)",
-      "⚠ 投下量未入力の警告と順送りナビは、地図のときも上に出るようにしました",
-      "🐞 進捗地図の吹き出しに出る入力日を、必ず日付の形(2026-08-27)で出すようにしました。実績入力日が空のときに更新日時をそのまま出していたためです。※ スプレッドシート側の Code.gs を差し替えて再デプロイしてください"
-    ]
-  }, {
-    ver: "v8.73",
-    date: "2026-08",
-    notes: [
-      "🐞 端末AとBが同じ日に同じ圃場を登録すると、共有後に同じ圃場が2行に増える不具合を直しました。作業のIDを端末ごとの時刻で採番していたためです。「日付＋圃場ID」から決めるようにしたので、どの端末で作っても同じ１行になります(共有をオフにしている間に両方で登録しても同じです)",
-      "⚠ それ以前に増えてしまった分は残るので、同じ圃場が2件入っているときは作業一覧に知らせを出します。どちらを残すかは人が決めてください(こちらで自動で消すことはしません)",
-      "🚦 進捗地図で圃場をタップすると、「＋ 本日の作業に追加」「− 本日の作業から外す」が出るようにしました。圃場の出し入れのためだけに作業一覧へ戻る必要がなくなります。押した直後に取り直すので、その場で色が変わります",
-      "⚙ 「本日の作業圃場登録」(投下量・本日の薬剤・圃場の追加)を、進捗地図のときでも上に出すようにしました。畳んであるので地図は狭くなりません",
-      "☁ 進捗地図の下にも送信ボタンを置きました。地図を見ながら作業を終えられます",
-      "🚦 作業タブの既定の表示を「🚦 進捗地図」にしました。実績入力・並べ替え・アグリノート転記は「📋 作業一覧」側に残してあります。一度切り替えれば、その端末には選んだ方が残ります"
-    ]
-  }, {
-    ver: "v8.72",
-    date: "2026-08",
-    notes: ["🐞 「🗑 選択して削除」と「🗑 この日をすべて外す」で外した圃場が、進捗地図で未実施(赤)のままになる不具合を修正しました。スプレッドシート側の行を消す印(墓標)を積んでいなかったためです。1件ずつの「外す」には入っていたので、「外す」なら対象外(黄)に戻るのに「選択して削除」だと戻らない、という差になっていました", "🧪 同じ穴がまた開かないよう、作業を消す道が必ず墓標を積んで送ることを確かめるテストを追加しました(自己テスト 121件 → 130件)"]
-  }, {
-    ver: "v8.71",
-    date: "2026-08",
-    notes: ["📍 進捗地図に「📍 現在地」を付けました。押すと今いる場所を測って、そこへ地図が飛びます(倍率17)。地図タブの現在地と違って出し入れはせず、押すたび測り直します。散布中に自分の場所を見失ったときに使います(無料地図・Googleマップの両方)", "📍 位置情報は地図を寄せるためだけに使い、これまでどおりスプレッドシートにも他の端末にも送信しません"]
-  }, {
-    ver: "v8.70",
-    date: "2026-08",
-    notes: ["🗺 作業タブの進捗地図だけマップIDが効いていなかったのを直しました。地図タブと進捗地図は中身が別の地図で、v8.68 では進捗地図側へマップIDを渡し忘れていたため、こちらだけ回せませんでした", "🗺 マップIDを保存した時点で両方の地図を作り直すようにしました。地図は一度作るとラスターかベクターかを変えられないため、これまでは保存してもアプリを読み直すまで回せませんでした"]
-  }, {
-    ver: "v8.69",
-    date: "2026-08",
-    notes: ["🚦 共有をオフにしているとき、進捗地図に「設定タブで『送信先URL』と『チームコード』を入れてください」と出ていたのを直しました。どちらも入っているのに設定タブへ案内される状態で、原因にたどり着けませんでした。今は「共有がオフです」と出ます", "⚙ 共有オフのときの案内文が2か所に別々に書かれていたのを1か所にまとめました(片方だけ直して文言がずれるのを防ぐため)"]
-  }, {
-    ver: "v8.68",
-    date: "2026-08",
-    notes: ["☁ 画面右上に共有の入切ボタンを付けました。「☁ 共有オン / 🚫 共有オフ」を押すだけで切り替わります。設定タブの奥まで行かなくても、散布中にその場で止められます(設定タブの「送信・共有」にも同じボタンがあります)", "🚫 オフの間は、この端末は送りも受け取りもしません。圃場・薬剤・作業予定の自動共有、進捗の送信、台帳への「☁ 全データを送信」、古い方式の「☁↑ 端末→共有へ保存 / ☁↓ 共有→端末へ読込」がすべて止まります。記録は今までどおり端末に残ります", "☁ オンに戻すと、オフの間にたまった未送信ぶんを自動で送り、最新を取り直します", "⚙ この設定は端末に残ります。アプリを閉じても消えません。そもそも常時つないでいる接続は無く、送るときだけ通信しているので、アプリを閉じても共有が切れることはありません(閉じている間は自動の送受信が動かないだけです)"]
-  }, {
-    ver: "v8.67",
-    date: "2026-08",
-    notes: [
-      "🚦 散布済のチェックを「🚦 進捗地図」に移しました。地図で圃場をタップして「✓ 散布済にする」を押すとその場で緑に変わります。もう一度タップすれば「↩ 散布済を取り消す」。実散布量を入れてあるときだけ確認を出します",
-      "📋 作業一覧の行頭にあった散布済チェックを外し、一覧側は実績入力だけに戻しました。その日の作業に入っていない圃場は地図からチェックできません(圃場の追加はこれまでどおり作業一覧側です)",
-      "🗺 地図を指二本で回せるようにしました。⚙設定タブの地図の欄に「マップID」を追加しています。Google Cloud Console の「マップの管理」で種類「ベクター」のマップIDを作り、「ローテーション」にチェックを入れて貼り付けてください(APIキーだけでは回せません)。空のままなら今までどおりです。※ 衛星写真をベクター地図で出したときの見え方はこちらでは未検証です",
-      "🧭 v8.65 の「🧭 進行方向」を外しました。地図の入れ物をCSSで回していただけで、Leaflet も Google も回転を知らないため、回した状態では地図を指で動かせませんでした(実測: 北が上なら右へ400pxで中央タイルが 5/27/12 → 5/26/12、90°回すと動かない)"
-    ]
-  }, {
-    ver: "v8.66",
-    date: "2026-08",
-    notes: [
-      "📱 スマホ幅でカードの右端が切れていたのを直しました。360px幅の端末で本文が404pxの幅で置かれ、右の56pxが見えなくなっていました(v8.64 でタブバーを固定したときに入ったものです)。320・360・390・768・844・1024・1366px の7つの幅で、全タブはみ出し0件を実測しています",
-      "💻 タブレット横とノートPCで、本文の幅を広げました(640px → 900px以上の画面で760px、1280px以上で880px)。スマホは今までどおりです",
-      "📱 スマホを横にしたときなど、画面が低いときに見出しを小さくして本文を広く使うようにしました(844×390 で見出し 110px → 88px)",
-      "📋 作業タブの「記録」の行で、幅が足りないときに「印刷」ボタンが切れていたのを、下の行へ回るようにしました",
-      "💻 タブバーのボタンが幅の広い画面で間延びるのをやめ、中央に寄せて文字を読める大きさにしました",
-      "📱 画面の切り欠き(ノッチ)が左右にある端末を横向きで使ったとき、中身が切り欠きの下に入らないようにしました(実機未検証)"
-    ]
-  }, {
-    ver: "v8.65",
-    date: "2026-08",
-    notes: ["🧭 地図タブに「🧭 北が上 ／ 🧭 進行方向」の切替を付けました。進行方向にすると、向いている向きが上になるよう地図ごと回ります(圃場名の札は文字が立ったままです)。iPhoneは初回に方位の利用許可を聞きます。方位を取れない端末では北が上のままになります", "🧭 進捗地図は北が上のままです(地図タブだけの機能です)"]
-  }, {
-    ver: "v8.64",
-    date: "2026-08",
-    notes: ["📱 タブバーが画面に固定されず動く件を直しました。画面の高さぴったりの器を作り、中身だけをスクロールさせる形にしています。アドレスバーの出入りやキーボードでタブバーが上下に動かなくなります(特にタブレット)", "📱 地図タブの操作ボタンが幅の狭い端末で画面の右外へ出ていたのを、折り返すようにしました(375pxで「✏ 圃場を囲む」が 433px の位置にあったのを実測して修正)", "🗺 地図の拡大縮小が重い件に手を入れました。これまでは拡大縮小のたびに全部の圃場を描き直していました。札を出す・出さないの境目をまたいだときだけ描き直します(圃場が多いタブレットで効きます)", "🧪 調合電卓の薬剤の追加を「＋ 薬剤を追加」1つにまとめました。押すと登録済みの一覧が出て、その中に「✎ 手入力で追加」もあります"]
-  }, {
-    ver: "v8.63",
-    date: "2026-08",
-    notes: ["🐞 更新のたびに本日の作業圃場が一覧から消える不具合を修正しました。スプレッドシートは「2026-08-26」のような文字列をセルに入れた時点で日付として解釈するため、受け取ると「Wed Aug 26 2026…」の形になり、「その日の作業」と一致しなくなっていました(v8.58で作業を受け取るようにしたときから)。進捗地図の日付の絞り込みも同じ理由で外れていました。※スプレッドシート側の Code.gs を差し替えて再デプロイしてください", "🔧 既に日付が化けた状態で端末に残っている作業も、起動時に1度だけ直します"]
-  }, {
-    ver: "v8.62",
-    date: "2026-08",
-    notes: ["🔢 圃場一覧の地区の見出しに「🔢 連番」を追加しました。その地区の圃場名を「嘉島1」「嘉島2」…のように連番で付け直せます。丸数字(①)も普通の数字として読むので、①と 52 が混ざっていても番号順に並べ直してから振ります。名前の頭と開始番号を変えられ、実行前に「前 → 後」の一覧が出ます。付け直すのは名前だけで、囲んだ形・面積・作物・作業の記録はそのままです(戻せないので確認画面を出しています)", "📋 連番を振ったあとは、一覧の並びもその番号順になります", "🚦 進捗地図の「対象外」を黄色にしました。灰色だと衛星写真の上で地面と見分けにくいためです(実施済=緑 / 未実施=赤 / 対象外=黄)", "🗺 Googleマップで「地図を移動させるには指 2 本で操作します」が出ないようにしました。指 1 本でそのまま地図を動かせます(全画面でも同じ)", "🚦 進捗地図が、地図タブを一度開くまで白いままになることがある件に手を入れました。地図を作ったあとで入れ物の幅が決まると、0px のまま描かれません。大きさが変わるたびに測り直すようにしました(未再現のため、これで直るかは未確認)", "☁ 入力している間は自動取得を待たせるようにしました。投下量や薬剤を入れている途中に受信が割り込むと、一覧の並びや中身が目の前で入れ替わるためです。入力欄にカーソルがある間と、ポップアップを開いている間は見送り、次の拍子で取りに行きます", "☁ 圃場を登録・編集して送った直後に、その場で取り直すようにしました。次の拍子を待たずに揃います"]
-  }, {
-    ver: "v8.61",
-    date: "2026-08",
-    notes: ["🗺 圃場の手入力登録をやめました。登録は地図で囲む1本になります。手入力だと位置のない圃場が増え、進捗地図にもナビにも使えないためです。登録済みの圃場の編集(名前・作物・面積・地区)と削除は、これまでどおり「圃場一覧」の各行からできます"]
-  }, {
-    ver: "v8.60",
-    date: "2026-08",
-    notes: ["🚦 進捗地図の札にも面積を出しました。地図タブと同じく、圃場名の下に面積を別の行で出します", "⚙ 自動取得の間隔の説明を直しました。「Apps Script には1日あたりの実行時間の上限がある」と書いていましたが、これは不正確でした。公式の上限は「1回の実行は最長6分」「同時実行は1ユーザー30まで」で、「90分/日・6時間/日」はトリガーの合計実行時間のことで、このアプリが使うウェブアプリの呼び出しには当たりません(2026-08確認)"]
-  }, {
-    ver: "v8.59",
-    date: "2026-08",
-    notes: ["🧮 タブの名前を1行に戻しました(「薬剤登録・希釈計算」の形)。2行に分けていたのをやめ、画面の幅に合わせて字の大きさを縮める形にしています(375pxの端末で 1タブ 95px に対して文字 72px。横スクロールなしを実測)"]
-  }, {
-    ver: "v8.58",
-    date: "2026-08",
-    notes: ["🚁 その日の作業予定が他の端末でも見られるようになりました。作業リストに圃場を入れた・薬剤を当てた・外した時点で自動的に送られ、受け取る側は作業タブを開いたとき・作業日を切り替えたときに取りに行きます(60秒に1回まで)。v8.57までは送るだけで、サーバーにも進捗地図用の要約しか置いていなかったため、受け取っても予定を組み直せませんでした。※スプレッドシート側の Code.gs を差し替えて再デプロイしてください(「作業」シートに列が7つ増えます)", "👥 他の端末から受け取った作業には記録者名が付き、実施済のものは「✓実施済(他端末)」と出ます。「防除記録」への台帳の送信は、その作業をした端末の役目にしてあります(受け取っただけの端末でも未送信扱いにすると、全員の画面に同じ件数が出て誰が送るべきか分からなくなるため)。こちらで「散布済」を押し直せば、この端末からも台帳に残ります", "🧮 タブの名前を中身が分かる名前にしました。🧮薬剤登録/希釈計算、🚁作業予定/進捗確認、🗺圃場登録/圃場一覧、⚙設定", "📶 見出しの下に「● オンライン / ○ オフライン」と「👥 チーム名」を出しました。チームの表示を押すと設定タブへ飛びます。未設定なら「👥 チーム未設定」と出ます(オンラインの表示は「網に繋がっているか」であって、送信先に届くかまでは分かりません。そちらは設定タブの接続テストで確かめてください)", "🗑 頂点の削除を「🗑 頂点を消す」をONにしている間だけにしました。これまでは頂点をタップすると1回目で✕に変わり、2回目で削除されていたため、形を直しているだけでも✕になって邪魔でした。ONの間は全部の頂点が✕になり、押したものがその場で消えます。ONの間は「頂点を追加」は自動でOFFになり、OFFに戻すと前の状態に戻ります。「↩ 1つ戻す」はこれまでどおりです。全画面の帯では 🗑 がこのモードで、全消しは 🧹 になりました", "📐 全画面でも、頂点をドラッグしている間に面積が動くようになりました。これまでは指を離すまで変わらなかったため、どこまで引けば何aになるかが見えませんでした", "🗺 全画面のまま次の圃場を囲めるようになりました。作図をやめると下に「✏ 圃場を囲む」「✕ 全画面」の帯が出ます。これまでは一度全画面を抜けて「✏ 圃場を囲む」を押し直す必要がありました", "⚠ 並び順だけを入れ替えたときは、中身が変わらないため送信の対象になりません。相手側の並びは前回送った時点のままになります(未解決)"]
-  }, {
-    ver: "v8.57",
-    date: "2026-08",
-    notes: ["📋 データベースタブをなくし、タブを5つから4つにしました。圃場の登録・編集は地図タブの「圃場一覧」へ、薬剤とプリセットは調合タブの「薬剤・プリセット」へ移しています。地図で見ている圃場を直すのに別のタブへ移る必要がありません", "🗺 地図タブの一覧に、地図で囲んでいない圃場も出るようになりました(「・位置未登録」と表示)。囲んだ圃場だけを一覧にしていた頃は、位置のない圃場を直す場所が地図側にありませんでした。行の 📍 で地図のその圃場へ、👁 で地図の表示を切り替えられます", "☁ 薬剤も圃場と同じやり方で共有されるようになりました。登録・編集・削除した時点で自動的に送られ、変わったものだけをやりとりします。これまでは「☁↑ 端末→共有へ保存」で丸ごと上書きするしかなく、他の端末が登録した薬剤が消えるおそれがありました。※スプレッドシート側の Code.gs を新しいものに差し替えて再デプロイしてください(「薬剤マスタ」シートが自動で作られます)", "⚙ 設定タブの「送信・共有」を4つの段に分けました。①つなぎ先 ②データ共有(圃場・薬剤) ③作業データの送信 ④古い方式。ボタンが6つ並んでどれを押せばよいか分からなかったのを改めています。丸ごと上書きする古いボタンは④の中に畳んであります", "⚙ 接続テストが古い版と判定する目安を pushChems に更新しました。進捗地図は動くのに薬剤だけ共有されない状態を見分けられます"]
-  }, {
-    ver: "v8.56",
-    date: "2026-08",
-    notes: ["🚁 画面下に固定されていた「▶ 次の圃場／🚁 実績入力」の帯を外しました。同じことが上の「順送りナビ」と各行の「🚁 実績入力」でできるのに、常に画面の下を塞いで地図と一覧を狭めていました", "🚦 進捗地図の色を3つに絞りました。緑=実施済、赤=未実施、灰=その日の作業に入っていない圃場(対象外)。調合済(黄)と未送信(橙)は色をやめ、調合済は赤(未実施)に、未送信は緑(実施済)にまとめています。未送信の件数は地図の上に文字で出ます", "🐞 その日の作業に入れた圃場が対象外(灰)のままになることがある不具合を修正しました。圃場IDを数値と文字列のまま突き合わせていたため、過去の版で作られたデータが混ざると一致せず、作業に入っているのに灰色で描かれていました", "🐞 進捗地図が県全体まで引いて表示され、今日の圃場が点にしか見えないことがある問題を直しました。登録済みの全圃場が入るように寄せていたので、遠くに1枚でも圃場があると引いてしまっていました。今日の作業に入っている圃場だけが入るように寄せます。地図の高さが決まる前に寄せて倍率がでたらめになる状態も直しています", "🚦 「⊙ 今日の圃場へ」を追加しました。地図を動かして見失っても、その日の圃場が入る位置へ戻せます", "🚦 その日の作業に入っているのに地図で囲まれていない圃場があると「地図に出せない圃場 n件(位置未登録)」と出ます。地図に出ない理由が分からないままになるのを防ぐためです。地図タブで囲むと出るようになります", "🗺 進捗地図をGoogleマップでも出せるようにしました。設定タブの地図エンジンの選択が、地図タブだけでなく進捗地図にも効きます(※Googleマップは地図を作るたびに課金対象になり、進捗地図は地図タブとは別の地図なので、開くとそのぶん回数が増えます)", "🚦 作業タブの見た目を整理しました。同じ「実績 n/m」が3か所に出ていたのを進捗バー1か所にまとめ、進捗地図のときは一覧向けの部品(順送りナビ・本日の薬剤・投下量の警告)を出さないようにしました。集計も大きなタイル3枚から1行に畳みます。地図の操作は地図のすぐ上に1行、凡例と取得時刻は地図の下に移しました(地図の上端 実測 526px → 462px)"]
-  }, {
-    ver: "v8.55",
-    date: "2026-08",
-    notes: ["🚦 進捗タブをなくし、作業タブに入れました。作業日の下の「📋 作業一覧／🚦 進捗地図」で切り替えます。作業日・圃場数・合計面積・合計薬液量はどちらでも共通で出ます。選んだ表示は端末に残ります", "🚦 地図の色を2色に整理しました。赤=未実施、緑=実施済、灰=その日の作業に入っていない圃場(対象外)です。これまでの黄(調合済)・橙(未送信)は、遠目に赤とも緑とも読めなかったため色をやめ、記号(・=調合済、△=未送信)だけで示すようにしています", "🚦 進捗地図を開いている間は45秒ごとに自動で取り直します。他の端末で「散布済」にチェックが入ると、押した端末からはその場で送られるので、こちらは待っていれば色が変わります。閉じている間・画面が裏に回っている間は取りに行きません", "⚙ 進捗が取れないときのエラーで「invalid payload」と出ていた場合に、スプレッドシート側のCode.gsが古いことが分かる案内を出すようにしました", "⚙ 設定タブの「接続テスト」で、動いているスクリプトが古い版かどうかを見分けるようにしました。Code.gsを貼り替えただけではウェブアプリは古い版を返し続けるため、「つながっているのに進捗が取れない」の原因がこれで分かります", "☁ 圃場が自動で共有されるようになりました。地図で囲んで登録したとき・圃場を直したとき・消したときに、その場で送ります(1.5秒ほどまとめてから送るので、続けて何枚登録しても送信は1回です)。受け取る側は、アプリを開いたときと地図タブを開いたときに自動で取りに行きます(60秒に1回まで)。v8.54までは設定タブの「🔁 圃場を同期」を両方の端末で押さないと渡らず、押し忘れると『作図したのに他の端末に出ない』が起きていました", "☁ 圏外のときは未送信のまま残ります。電波が戻ってから設定タブの「🔁 圃場を同期」を押せば送り直せます(このボタンはこれまでどおり使えます)", "🗺 全画面で圃場を登録したあと、そのまま次の圃場を囲める状態に戻るようにしました。全画面を抜けて「✏ 圃場を囲む」を押し直す必要はありません。1行バーが「0点」に戻ったら次を囲めます。やめるときは「✕」を押してください(登録済みの圃場を編集していたときは、これまでどおり1枚で終わります)"]
-  }, {
-    ver: "v8.54",
-    date: "2026-08",
-    notes: ["🗺 全画面で圃場を囲むときの操作欄を、画面下の1行に畳みました。これまでは説明文・入力欄・登録ボタンで画面の半分近くを占めて地図が見えませんでした(実測 555px → 61px)", "🗺 圃場名・作物名・地区の入力は「✓ 登録」を押したときにポップアップで出るようになりました。地図を見ている間は出ません", "🗺 全画面の1行バーからも「🔀 並び順」(線の交差を直す)・「↩」(1つ戻す)・「🗑」(全消し)・「✕」(作図をやめる)が使えます"]
-  }, {
-    ver: "v8.53",
-    date: "2026-08",
-    notes: ["🚁 作業タブの各圃場に「散布済」チェックを追加しました。チェックを入れると進捗マップの色が変わり、外すと元に戻ります。散布量を入れなくても「終わった」ことだけ先に記録できます", "🚁 チェックを外すと実績も取り消されます。スプレッドシートの「防除記録」も状態が『調合済』に戻り、実散布量と報告日が消えます(行は消しません。調合した事実は残ります)", "🚁 「今日の準備」に「✓ 投下量から実績を一括入力」を追加しました。散布済にした圃場のうち、実散布量がまだ空のものだけに『面積÷10×投下量』を入れます。手で入れた値は上書きしません", "🚦 進捗マップの期間切替(当日/7日間/シーズン)をやめ、作業タブで選んでいる日の作業だけを見る形にしました", "🐞 チェックを続けて操作したとき、片方しか反映されない・外したはずの実績がサーバー側に残り続ける不具合を修正しました。画面の再描画を待たずに操作すると古いデータを元に保存され、更新時刻が過去へ戻って『送信済みなのに中身が違う』状態で固まっていました"]
-  }, {
-    ver: "v8.52",
-    date: "2026-08",
-    notes: ["🗺 線が交差したときに「🔀 並び順を直す」ボタンが出るようになりました。頂点の座標は1つも動かさず、外周をたどる順に並べ替えるだけです。押したあと「↩ 1つ戻す」で元に戻せます。※大きくへこんだ形の圃場では意図した形と変わることがあるので、結果を見てから登録してください", "🗺 全画面のまま圃場を囲めるようになりました。これまでは作図を始めると全画面が解除されていました。全画面のときは操作パネルが下から重なり、「この圃場を登録」は常に画面の下端に出ます", "🚦 進捗マップに「◉ 対象だけ／○ 全圃場」の切り替えを追加しました。その期間に作業がある圃場だけを出せます(既定は全圃場)", "🐞 作業をその日のリストから外したとき、他の端末の進捗マップでその圃場が実績済のまま残る不具合を修正しました。外した時点で送るようにしています"]
-  }, {
-    ver: "v8.51",
-    date: "2026-08",
-    notes: ["🚦 進捗マップを追加しました。実績を入力した圃場が緑に変わり、チームの誰がどこまで終えたかを1枚の地図で見られます。位置を作図する地図タブとは別のタブなので、散布中に触っても圃場の形が変わることはありません。更新は「🔄 最新を取得」を押したときだけです", "🚦 実績を保存すると、進捗ぶんが自動でスプレッドシートへ送られます。圏外だったときは未送信のまま残り、設定タブの「🚦 進捗を送信」で送り直せます。地図では未送信の実績を橙で表示します", "☁ 設定タブに「🔁 圃場を同期」を追加しました。変わった圃場だけを送って受け取るので、他の人が足した圃場や実績を消しません。従来の「☁↑ 端末→共有へ保存」は全部を置き換える方式で、同時に作業していると消える事故と、圃場が増えると保存できなくなる上限がありました。今後はこちらをお使いください", "⚙ スプレッドシート側に「圃場マスタ」「作業」シートが自動で追加されます。既存の「防除記録」シートはそのまま残り、内容も変わりません。Code.gsを最新に差し替えて「新バージョン」でデプロイし直してください"]
-  }, {
-    ver: "v8.50",
-    date: "2026-08",
-    notes: ["🐞 v8.49の容量削減で面積がわずかにずれてしまう問題を修正しました。位置情報を丸める桁数が粗く、実測で4枚に1枚以上の圃場で表示面積が0.01a単位で変わっていました。桁数を上げ(最大ずれ 0.0147a→0.0002a)、面積は丸める前の座標から計算するようにしたので、作図中に見えていた面積がそのまま保存されます", "🗺 地図の面積表示が、圃場に登録された面積を出すようになりました。これまでは地図だけ囲んだ形から計算し直した数字を出していたため、データベースで面積を手直しすると地図と食い違っていました。散布量の計算に使われるのは登録面積なので、そちらに揃えています", "🗺 地図の面積が表示単位(a/ha/反/町)に従うようになりました。これまで地図だけアール固定で、反や町に設定していても変わりませんでした", "🗺 登録面積と囲んだ形の面積が1%以上ずれている圃場は、一覧に「(囲んだ形は ◯◯)」と併記して、食い違いが隠れないようにしました", "🗺 地図で圃場をタップして形を変えずに保存したとき、手入力した面積が計算値で上書きされないようにしました"]
-  }, {
-    ver: "v8.49",
-    date: "2026-08",
-    isNew: false,
-    notes: ["🐞 チーム共有の「端末→共有へ保存」が「データが大きすぎます」で保存できなくなる不具合を修正しました。圃場の位置情報が必要以上に細かい桁数(小数17桁)で保存されており、圃場を増やすほど容量を食っていました", "小数第7位(約1.1cm)までに丸めるようにしました。GPSの誤差は数mあるため実用上の精度は変わりません。面積の表示(0.01a単位)も変わりません", "共有データの容量が約34%減り、保存できる圃場数の目安が約26圃場から約40圃場に増えます(1圃場40頂点の場合)", "「データが大きすぎます」と出たときの案内を直しました。これはGASの版とは関係がないのに「GASを最新版に更新してください」と表示しており、何度GASを貼り直しても直らない案内になっていました。今は実際の文字数と上限を表示します"]
-  }, {
-    ver: "v8.48",
-    date: "2026-08",
-    isNew: false,
-    notes: ["🗺 「頂点を追加」のON/OFFボタンを付けました。OFFにすると地図をタップしても頂点が増えないので、形を整えている最中に離れた場所へ点ができて消す、という手間がなくなります", "🗺 登録済みの圃場をタップして編集を始めたときは、最初からOFFで開きます(形を直しに来た場面なので)。新しく囲むときはONで始まります", "🗺 頂点の丸をさらに小さくしました(頂点20px→16px、辺の中点12px→9px)"]
-  }, {
-    ver: "v8.47",
-    date: "2026-08",
-    isNew: false,
-    notes: ["🔄 更新の取りこぼしを減らしました。アイコンなど「無くても動くファイル」の取得に失敗しただけで更新全体が止まり、何度開き直しても古いままになることがありました", "🔄 本体ファイルの取得に失敗したときは1回だけ取り直すようにしました。電波の弱い圃場での更新が通りやすくなります", "※GitHubへの反映には数分かかります。更新した直後に開くとまだ古い版が出ることがあるので、少し待ってから開き直してください。それでも変わらないときは設定タブの「アプリの更新」→「🔄 最新版に更新する」を押してください"]
-  }, {
-    ver: "v8.46",
-    date: "2026-08",
-    isNew: false,
-    notes: ["🗺 圃場を囲むときの頂点の丸を小さくしました。以前は隣同士が重なって細かい位置合わせがしづらい大きさでした", "🗺 辺の中点の丸は、ドラッグしたときだけ頂点が増えるようにしました。これまでは触れただけ・指が乗っただけで頂点が増えてしまい、そのたびに消す手間がかかっていました", "🗺 登録済みの圃場の色を蛍光イエローから赤に変えました。衛星写真は緑や茶が大半なので、赤のほうが輪郭を追いやすいためです", "🗺 圃場の塗りをさらに薄く、輪郭をより濃くしました。中の作物の様子を見ながら形を確かめられます"]
-  }, {
-    ver: "v8.45",
-    date: "2026-08",
-    isNew: false,
-    notes: ["🗺 地図タブで、既に囲んで登録済みの圃場をタップすると、その場で頂点を動かして編集し直せるようになりました。これまでは登録後に形や位置を直す手段がありませんでした。名前・作物・地区も一緒に読み込まれ、「この圃場を保存」で同じ圃場として上書き保存されます(新規の圃場として重複登録されることはありません)"]
-  }, {
-    ver: "v8.44",
-    date: "2026-08",
-    isNew: false,
-    notes: ["🧪 農薬データを、アプリに同梱する形から「設定タブから取り込む」方式に変更しました。設定タブの「農薬データ」→「⬇ 農薬データを取り込む」で、あなたのGoogleドライブに置いたデータをこの端末に取り込みます。一度取り込めば、これまでどおり圏外でも登録番号・農薬名・成分名で検索できます", "取り込んだデータは端末内(IndexedDB)に保存されます。記録や圃場の保存領域とは別なので、これまでの保存データを圧迫しません", "取り込みには送信先URLと共有パスワードの設定が必要です。まだ取り込んでいない状態で農薬検索を開くと、その旨の案内が出ます", "データの準備・設置手順は、同梱の README とCode.gsの冒頭コメントに書いてあります"]
-  }, {
-    ver: "v8.43",
-    date: "2026-08",
-    isNew: false,
-    notes: ["📐 圃場を囲むとき、頂点を動かしている間も面積の数字がその場で変わるようになりました。指を離すまで待たなくてよいので、実際の面積に合わせて形を調整しやすくなります", "辺の中点の丸を引っぱって頂点を足すときも同じように追従します。線が交差した瞬間の警告表示も、指を離す前に出るようになりました"]
-  }, {
-    ver: "v8.42",
-    date: "2026-08",
-    isNew: false,
-    notes: ["🔐 設定タブに「共有パスワード」を追加しました。GAS側に同じ文字列を設定しておくと、その文字列を入れた端末からしか記録を書き込めなくなります(未設定のままでも今までどおり使えます)", "接続テストで共有パスワードが未設定のときは「URLを知る人は誰でも書き込めます」と表示するようにしました", "送信先URLがApps ScriptのURLの形になっていないときに警告を出すようにしました。打ち間違いで別のサーバーへ記録を送ってしまうのを防ぎます(保存自体は止めません)", "🔐 設定タブの共有欄に、実際に送信される項目(圃場名・作物・面積・圃場の位置情報・地区・薬剤・作業記録・記録者名)と、送信先があなたのGoogleスプレッドシートだけであることを明記しました", "📄 CSV書き出しで、圃場名や備考が「=」などで始まっていてもExcelが計算式として扱わないようにしました", "🗺 無料地図の「道路・地名」を国土地理院の標準地図に変更しました。これまで使っていたOpenStreetMapの配信サーバーは、こうしたアプリからの継続利用が認められていないためです。見た目と使い方は変わりません", "📚 農薬検索の画面に、データの出典(FAMIC 農薬登録情報)と「登録情報は変わるので使用前にラベルを確認してください」の注意を常時表示するようにしました", "📋 アグリノート転記の画面に、アグリノートがウォーターセル株式会社の商標である旨を明記しました"]
-  }, {
-    ver: "v8.41",
-    date: "2026-08",
-    isNew: false,
-    notes: ["🔒 設定タブの Google Maps APIキーを伏せ字で表示するようにしました。肩越しに見られたり、画面を撮った写真からキーが漏れるのを防ぎます", "👁 目のボタンを押すと一時的に表示できます(打ち間違いの確認用)。設定タブを離れるとまた伏せ字に戻ります"]
-  }, {
-    ver: "v8.40",
-    date: "2026-08",
-    isNew: false,
-    notes: ["🐞 Googleマップの読み込みに1回失敗すると、アプリを開き直すか設定で地図を切り替え直すまで復帰できなかった不具合を修正しました", "🔄 読み込みに失敗したときに「再読み込み」ボタンを出すようにしました", "📶 電波が戻ったときと、地図タブに戻ってきたときに自動で読み込みをやり直します", "Googleの地図は開くたびに通信が必要なことを、エラー画面で説明するようにしました(電波のない場所では無料地図をお使いください)"]
-  }, {
-    ver: "v8.39",
-    date: "2026-08",
-    isNew: false,
-    notes: ["🗺 一度開いた地図を、他のタブへ移っても残しておくようにしました。タブを行き来しても地図が作り直されないので、戻ったときの表示が速くなり、見ていた場所・拡大率もそのまま保たれます", "💰 Googleマップを使う場合、地図を作るたびに課金対象(Map load)になります。この変更で、アプリを開いている間は原則1回だけになります", "地図タブを一度も開かなければ地図は読み込まれません", "地区の非表示はタブを離れても保たれるようになりました(アプリを開き直すと元に戻ります)"]
-  }, {
-    ver: "v8.38",
-    date: "2026-08",
-    isNew: false,
-    notes: ["🗺 住所検索で移動したとき、どこに移動したのかを画面に出すようにしました。住所検索はあいまい一致なので、打った文字と違う場所に飛んでも気づけないおそれがあったためです", "🐞 共有データから読み込んだ記録に水量が入っていないとき、記録欄に「水 NaN L」と出ていた不具合を修正(「—」表示になります)", "🧪 計算部分の自己テスト(86項目)を tools/selftest.cjs に追加しました。面積・薬液量・タンク補給・転記のまとめ方などを、配布する app.js そのままに対して検証できます"]
-  }, {
-    ver: "v8.37",
-    date: "2026-08",
-    isNew: false,
-    notes: ["🗺 地図タブに住所・地名で検索して移動できる欄を追加しました。国土地理院の住所検索を使うのでAPIキー不要で、無料地図・Googleマップのどちらでも使えます"]
-  }, {
-    ver: "v8.36",
-    date: "2026-08",
-    isNew: false,
-    notes: ["🐞 「面積から一括計算」の予告で、面積が未入力の圃場まで「実績入力済み」として数えていた表示を修正。実績入力済みと面積未入力を分けて出すようになり、ボタンを押した後のメッセージと理由が一致します", "🧹 使われていないコードを整理しました(呼び出されていない薬剤適用の処理2つ、渡されるだけで使われていなかった項目9か所、廃止したコースの見た目の設定、使われていない地図ラベルのCSS)", "🗺 地図の高さを画面に合わせる処理がGoogle版・無料地図版で二重に書かれていたので1つにまとめました。動きは変わりません"]
-  }, {
-    ver: "v8.35",
-    date: "2026-08",
-    notes: ["🗺 地図の圃場を1色(蛍光イエロー)に戻しました。登録済みの圃場が地図で分かれば十分なので、作業状況による3色の塗り分けと凡例をやめています", "🗺 地図タブの一覧からも、色見本と「未予定/予定あり/散布済み」の表示を外しました。圃場名と面積だけの見やすい一覧になります", "地区ごとの折りたたみ・検索・表示/非表示の切り替えはそのままです"]
-  }, {
-    ver: "v8.34",
-    date: "2026-08",
-    notes: ["📋 「プリセット」タブの名前を「データベース」に変えました", "🧮 面積から薬液量を出す計算を1か所にまとめ、調合タブと作業タブで式も端数処理(0.01L単位)も同じになるようにしました", "🐞 「面積から一括計算」の下に出る予告が、押した結果と食い違っていた不具合を修正。実績入力済みの圃場は上書きされないのに、その圃場の面積まで含めて概算していました(実測では予告339.9Lに対し実際は288.09L)。修正後は対象の圃場だけを実際の値で合計するので、予告と結果が必ず一致します", "🧮 集計バーの「合計薬液量」に「実績 ◯/◯圃場」を添えました。実績を入力した圃場は実散布量で数えるため、予定だけの合計とは差が出ます。その差がどこから来ているのかが分かるようにしています"]
-  }, {
-    ver: "v8.33",
-    date: "2026-08",
-    notes: ["🗺 地図の圃場の色を蛍光色にしました。未予定はグレーだと衛星写真に埋もれて見えなかったため蛍光イエローに、予定ありは蛍光シアン、散布済みは蛍光グリーンにし、輪郭線も太くしています", "🗺 未予定だけ塗りを薄くしてあります。大半の圃場が未予定になる日が多いため、同じ濃さだと予定あり・散布済みが埋もれてしまうためです", "🗺 圃場名・作物名・面積の札が出はじめる倍率を1段下げました。これまでは初期表示から1段でも縮小すると札が消えていました", "🐞 圃場名の札の見た目の指定が地図ライブラリ側の指定に負けていて、まったく効いていなかった不具合を修正。白い枠付きの札から、黒地に白文字の読みやすい札になります"]
-  }, {
-    ver: "v8.32",
-    date: "2026-08",
-    notes: ["🗺 地図が画面の縦幅いっぱいに自動で広がるようになりました。これまでは画面をスクロールしないと地図の下側が見えない状態でした。端末の回転やアドレスバーの出入りにも追従します", "🗺 「⛶」ボタンを追加。見出しもタブバーも隠して地図だけの全画面にできます(「✕ 全画面をやめる」で戻ります)", "🗺 地図を見ているときは下の圃場一覧を出さないようにしました。一覧は「📋 一覧」に切り替えたときだけ出ます", "🗺 「地図／一覧」の切替を見出しの位置に移し、地図に使える高さを広げました"]
-  }, {
-    ver: "v8.31",
-    date: "2026-08",
-    notes: ["🌾 圃場に「地区」を登録できるようにしました。プリセットの圃場一覧・地図タブの一覧が地区ごとの見出しでまとまり、圃場が増えても探しやすくなります", "🚁 作業タブの「圃場を追加」に地区のボタンを追加。地区で絞り込んで「まとめて追加」を押すと、その地区の圃場を一度にこの日のリストへ入れられます", "🗺 地図の圃場を作業日の状況で塗り分けるようにしました(グレー=未予定、青=予定あり、緑=散布済み)。地図の下に凡例が出ます", "🗺 地図タブの一覧を地区ごとに折りたためるようにし、検索欄を追加。地区ごと・圃場ごとに地図の表示/非表示も切り替えられます", "🗺 「📋 一覧」ボタンで地図を隠し、一覧を画面いっぱいに表示できるようにしました", "🚜 圃場コースを廃止しました。役割は「地区でまとめる」と「作業リストの並べ替え」に引き継がれています。登録済みのコース名は圃場の地区として自動で引き継がれ、元のコースのデータも端末に残してあります", "🐞 コース保存時にIDが重複しうる不具合がありましたが、コースの廃止にともない解消しました"]
-  }, {
-    ver: "v8.30",
-    date: "2026-08",
-    notes: ["🗺 圃場を囲むときに線が交差していると警告を出し、そのままでは登録できないようにしました。ねじれた形は面積が実際よりはるかに小さく計算され(交点が真ん中なら0a)、その面積が予定薬液量やAgriNoteの転記にそのまま流れていました", "🧮 作業タブの集計バーの「合計薬量」を「合計薬液量」に改名し、集計もAgriNote転記と同じ基準(実績があれば実散布量)に揃えました。これまでは実績を入力した後も予定量で足していたため、転記画面の数字と合いませんでした", "📋 AgriNoteのまとめ方に剤型を加えました。同じ薬剤名・同じ倍率でも水和剤(kg)と乳剤(mL)は単位が違うため、1つにまとめると先に出た方の単位に引きずられていました", "🧪 薬剤マスタの名前の照合を、農薬使用回数と同じ全角・半角の統一ルールに揃えました。半角カナで登録すると同じ薬剤が二重に登録される・剤型が引き継がれない・検索で見つからない、が直ります", "📤 CSV出力で、圃場名や備考にカンマ・改行が入っていると列がずれる不具合を修正", "🐞 まとめ散布で記録したとき、個別に入力していた古いフライト内訳が残って実散布量と食い違う不具合を修正", "☁ 共有データの読み込みで、壊れた形のデータを取り込んでアプリが動かなくなることがないようにしました"]
-  }, {
-    ver: "v8.29",
-    date: "2026-08",
-    notes: ["🐞 まとめ散布(連続散布)の面積比按分で、圃場と散布量の組み合わせが入れ替わる不具合を修正。一覧の並びと違う順に圃場をタップして選ぶと、確認画面に出た数字と保存される数字が食い違っていました", "🐞 農薬の使用回数で、半角カナと全角カナの薬剤名が別の薬剤として数えられ、上限の警告が出ないことがある不具合を修正", "🐞 圃場名を変更すると、その圃場の農薬使用回数が変更前と変更後に分かれて数えられる不具合を修正(圃場の登録そのもので数えるようにしました)", "🐞 農薬使用回数の作期の判定を、実績を入力した日ではなく散布した日で行うように修正。後日まとめて実績を入力したとき、前作期の記録が今作期に混ざっていました"]
-  }, {
-    ver: "v8.28",
-    date: "2026-08",
-    isNew: false,
-    notes: ["🗺 地図の「圃場を囲む」を作り直しました。頂点をつかんでも動かせない不具合を修正しています", "🐞 頂点をドラッグしても動かなかった原因を修正。ドラッグ中に頂点そのものが作り直されていたため、つかんだ手から外れていました", "✕ 頂点を1つずつ消せるように。頂点をタップすると「✕」に変わり、もう一度タップで削除します(1回の誤タップでは消えません)。作図パネルからも消せます", "➕ 辺の途中に頂点を足せるように。頂点と頂点の間に出る小さな丸をタップ、またはドラッグすると、その位置に頂点が入ります。四角形以外の複雑な形も囲めます", "↩ 「1つ戻す」が、追加だけでなく移動・削除・挿入も1手ずつ戻せるようになりました(最大50手)", "🐞 スマホでドラッグが途中で中断されたとき(画面のスクロールにブラウザが割り込んだ場合など)、作図中の地図が固まって以後何も反映されなくなる不具合を修正"]
-  }, {
-    ver: "v8.27",
-    date: "2026-08",
-    isNew: false,
-    notes: ["⛽ 作業タブの各圃場に「累計」を表示。その日に回る順で予定薬液量を上から足していくので、どの圃場まででどれだけ使うのかが一目で分かります", "⛽ タンク容量を超える手前に「⛽ ここで補給(タンク1杯目 180L / 200L)」の区切りを表示。補給の後は累計を数え直し、2杯目・3杯目として続けます", "圃場を並べ替えると累計と補給の位置がその場で計算し直されます", "実績入力済みの圃場は散布も補給も済んでいる前提で累計に入れません(これから回る分だけが分かります)", "⚙ 設定タブに「散布タンク」を新設。タンク容量を変更できます(既定200L)。空欄や0にすると補給の目印は出ず、累計だけを表示します", "1つの圃場だけでタンク容量を超える場合は「⚠ この圃場だけでタンク容量を超えます」と表示します"]
-  }, {
-    ver: "v8.26",
-    date: "2026-08",
-    isNew: false,
-    notes: ["🚗 作業タブの各圃場に「🚗 ナビ」を追加。その圃場までのナビをGoogleマップで開けます(地図タブで囲んで登録した圃場の位置を使います)", "🚗 その日の圃場を散布する順に1つずつ回る「順送りナビ」を追加。作業タブの上部に「次の圃場」が出るので、ナビを開いて向かい、実績を入力すると自動で次の圃場に進みます", "「⏭ この圃場は飛ばす」で順番を飛ばせます(飛ばした記録はその日の画面内だけのもので、保存されません。「↩ 飛ばした圃場を戻す」で元に戻せます)", "回る順は作業タブの並び順そのままです。⣿マークのドラッグで並べ替えると、ナビの順番もそのとおりになります", "まだ地図で囲んでいない圃場のナビボタンは薄く表示され、押すと登録方法を案内します"]
-  }, {
-    ver: "v8.25",
-    date: "2026-08",
-    isNew: false,
-    notes: ["🐞 データベースタブの「登録番号・名称で検索して登録」で、検索し直しても前の検索結果の行が残り、無関係な薬剤が混ざって表示される不具合を修正", "🐞 同じ農薬が2回以上表示される不具合を修正。農薬データは有効成分ごとに行が分かれているため(例: ベジセイバーはペンチオピラドとTPNの2行)、登録番号ごとに1件へまとめ、成分は「ペンチオピラド・TPN」のように並べて表示します", "🔍 検索結果を「完全一致 → 前方一致 → 部分一致」の順に並べ替え。「ベジセイバー」で検索するとベジセイバーが先頭に出ます", "🔍 候補が多いときの打ち切り(200件)を並べ替えの後に行うように変更。探している薬剤が打ち切りで消える場合があったのを直しました"]
-  }, {
-    ver: "v8.24",
-    date: "2026-08",
-    isNew: false,
-    notes: ["📋 作業タブの記録に「アグリノート」ボタンを追加。アグリノートへ手で書き写すための数字を、そのまま貼れる形にまとめて表示します", "「同じ日 × 同じ調合」の記録が1グループにまとまり、アグリノートの1レコードに対応します", "圃場一覧・散布液量の合計・農薬ごとの希釈倍数と使用量を表示し、⧉ボタンで1つずつコピーできます", "使用量はアグリノートと同じ計算(散布液量 ÷ 希釈倍数)で出すので、貼り付けた数字がアグリノート側の自動計算と一致します", "剤型から単位を判断し、粉剤・粒剤・水和剤などは kg、液剤は mL で表示します(アグリノートで単位の警告が出るのを防ぐため)", "同じ圃場に同じ日・同じ調合の記録が2件あるときは、圃場と面積は1回だけ数え、散布液量だけ合算します(アグリノートでは圃場を1回しか選べないため)", "🔢 データベースタブの🧪薬剤に「登録番号・名称で検索して登録」を追加。農薬の登録番号・農薬名・成分名で検索して、そのまま薬剤に登録できます", "農薬の種類と剤型は検索結果から自動で入るため、手で選び直す必要がありません", "農薬データ(約6,300件)はアプリに同梱しているので、圏外でも検索できます", "半角カナで入力しても全角カナの農薬名が見つかります。登録済みの薬剤は「✓登録済」と表示され、二重登録になりません", "🐞 希釈倍数の「16」と「16.0」、半角カナと全角カナの薬剤名が別の調合として扱われ、転記が二度手間になる不具合を修正", "🐞 数値の末尾のゼロを消す処理に誤りがあり、桁によっては「100」が「1」と表示されうる不具合を修正", "🐞 作業日が入っていない記録があると画面が表示できなくなる不具合を修正"]
-  }, {
-    ver: "v8.22",
-    date: "2026-08",
-    isNew: false,
-    notes: ["☁ 送信が「作業日で選んでいる日」ぶんだけに限定されました(これまでは未送信のデータが日付に関係なく一斉に送られていました)", "送信ボタン・見出し・画面右上のバッジに日付と件数を表示(例:8月7日(金)の未送信 3件を送信)", "他の日にも未送信が残っているときは、件数と「作業日を切り替えてください」の案内を表示", "電波が戻ったときの自動送信も、選んでいる日ぶんだけを送るように変更", "🎨 「この日の薬剤」パネルを2つのゾーンに色分け。「① 何を撒くか(薬剤)」は青、「② どこに撒くか(圃場)」は緑にして、どちらの操作をしているか一目で分かるように(これまで全体が同じ緑系で工程が読み取りにくかったため)", "🚁 薬剤の適用先をプルダウンからチェックリストに変更。圃場を複数チェックしてまとめて適用できます(1日のうちで場所によって薬剤が変わる場合、チェックを付け替えて何度でも適用できます)", "「未実施すべて」「この日すべて」「選択解除」のボタンで一括選択。開いたときは未実施の圃場が最初から選ばれています", "各行に現在入っている薬剤名と、予定薬液量(実績入力済みなら実散布量)を表示", "🚁 実績入力済みの圃場にも、あとから薬剤を適用できるように。適用先の一覧に✅付きで出ます", "実績入力済みの圃場に適用したときは、予定薬液量ではなく実散布量を基準に薬量を計算します", "あとから適用した薬剤は、次回の送信でスプレッドシートの薬剤欄(薬剤数・薬剤内容・総量・水量)が上書きされます(行は増えません)", "📊 スプレッドシートで散布日ごとに行の背景色が変わるように(5色を循環)", "📊 送信データと列名がズレていた問題の修正用に、Code.gs に fixHeaders() を追加"]
-  }, {
-    ver: "v8.21",
-    date: "2026-07",
-    isNew: false,
-    notes: ["🧪 薬剤マスタを単純化。薬剤名・種類・剤型・使用回数の上限だけの名前帳にし、希釈倍率と10aあたり薬量の登録をやめました", "🚁 作業タブに「この日に使用した薬剤」を新設。その日使う薬剤名と希釈倍率をその場で入力して圃場に適用できます(散布水量が変わってもその日の倍率を入れるだけ)", "入力した薬剤はタブを移動しても保持され、日付を変えると空から始まります", "⭐プリセット・↩前回と同じ薬液は「読み込み」として当日の薬剤欄を埋める形になりました", "調合タブは「タンク1杯分の電卓」として役割を明確化", "🧮 調合タブの「↩ この薬液を控える」を廃止。作業タブの「薬剤を圃場に適用」に「🧮 いま調合タブで計算中の薬液」が出るようになり、保存操作なしでそのまま適用できます", "圃場に薬剤を適用すると、自動で「前回薬液」として控えられるように(控え忘れが起きない)", "⚠ 農薬使用回数の上限を薬剤ごとに登録できるように(データベースタブの🧪薬剤)", "⚠ 設定タブに「農薬の使用回数」を新設。作期の開始日を設定すると、その日以降の実績だけを数えます", "🐞 プリセット保存の不具合を修正(空の薬剤行が混ざる・同名で増え続ける・空白名で保存できる・ID採番)", "使われていない旧コード(調合タブの圃場選択の名残)を削除", "集計バーの「残り圃場」を「圃場数」に変更。合計面積・合計薬量も実績入力済みを含めたその日の合計に統一(見出しの「合計」と中身を一致)", "🚁 作業タブの「圃場を検索」を廃止し、「圃場を追加」に統合。「🚜 コースから」と「🌾 圃場を選んで」を切り替えて追加できるように", "「🌾 圃場を選んで」では検索しなくても登録済みの圃場が一覧で出て、タップで追加できるように", "🔄 更新が自動で反映されるように修正(これまではスマホで2回開き直すか、アプリを完全終了しないと切り替わらなかった)", "ホーム画面アプリを前面に戻したときにも新しいバージョンを確認するように", "設定タブに「アプリの更新」を新設。「🔄 最新版に更新する」ボタンで確実に切り替えられます(保存データは消えません)", "🐞 デプロイ直後に更新すると、古いファイルをキャッシュに取り込んでしまう不具合を修正"]
-  }, {
-    ver: "v8.20",
-    date: "2026-07",
-    isNew: false,
-    notes: ["🚁 実績入力しても作業タブから消えず、そのまま一覧に残って編集できるように変更", "実績値(散布量・面積・備考)をその場に表示。「✎ 実績を修正」を押すと入力済みの値を復元して編集可能に", "送信が完了した圃場だけ色が変わり「✓送信済」と表示(未送信は「実績入力済(未送信)」)", "実績入力(散布量)の初期値を空欄に変更(誤った数値の入力保存を防止)", "作業タブの圃場名・作物名・面積の編集ボタンが実績入力済みの圃場でも使えるように", "予定薬液量を圃場マスタから廃止。「本日の投下量」入力で計算した当日限りの値のみを使用し、日をまたいだ古い値の誤使用を防止", "投下量が未入力の圃場があるとき、作業タブに常時注意バナーを表示", "データベースの圃場マスタ・作業タブの✎編集から「予定薬液量」欄を削除(面積のみ)", "作業タブ下部の「記録」は一覧表示をやめ、CSV出力・印刷のみに整理", "🔒 地図ラベル(圃場名・作物名)の表示方法を修正し、記号を含む名前でも安全に表示されるように", "APIキーの説明文を修正(Google読み込み時に送信される点を明記)", "APIキー入力欄でブラウザの自動入力候補が出ないように変更", "農薬使用回数警告に「簡易的な目安・作期リセットなし」の注記を追加", "「この端末のデータをすべて消去」に誤タップ防止の二段階確認(「消去」と入力)を追加", "作業リストのドラッグ並べ替えで、つかんでいる圃場名がその場に浮かんで見えるように改善", "並べ替えは右の⣿マークのみで行うように変更し、左の番号に触れて誤って動いてしまわないように修正", "設定タブの各項目をバージョン履歴と同じように開閉式にし、タップするまで折りたたまれているように変更", "🌾 プリセットの圃場「編集」をポップアップ化。画面上部まで戻らずその場で編集できるように変更", "圃場名・面積の変更が、作業タブに入っている同じ圃場にも同時に反映されるように", "🐞 コース一括投入などで作業・圃場のIDが重複し、別の圃場を書き換えてしまう不具合を修正(25圃場で約26%発生)", "使われていない処理(旧並べ替え・旧圃場追加・未使用フラグ)を整理", "🚁 作業タブの実績入力・実績修正をポップアップ化(その場で開くので画面を動かさずに入力できる)", "作業タブの✎圃場編集もポップアップ化", "🗑 作業リストに「選択して削除」を追加。チェックした圃場だけ外す・この日をすべて外すが可能に", "まとめ散布と選択削除は同時に動かないようにし、モードを切り替えると選択がリセットされるように", "🗺 地図タブで下のタブバーが地図に隠れる不具合を修正", "実績入力を散布量のみに簡素化。散布面積は圃場の登録面積が自動で記録されるように(面積の修正は✎から)", "まとめ散布にあった、入力しても記録に反映されない面積欄を削除", "🧪 薬剤を1つずつプリセット登録できるように(薬剤名・種類・剤型・希釈倍率)", "調合タブの📋ボタンから、登録した薬剤を種類・倍率ごとそのまま呼び出せるように(呼び出し後に倍率だけ変更も可能)", "🚜 コースの編集画面を「コースの順番」と「追加できる圃場」に分割。⣿ドラッグで順番の入れ替え、「外す」で除外ができるように", "コース編集に圃場の検索を追加。圃場数が多くても探しやすく", "🐞 コース編集をキャンセルした後に新規作成すると既存コースを上書きしてしまう恐れがあった箇所を修正"]
-  }, {
-    ver: "v8.19",
-    date: "2026-07",
-    isNew: false,
-    notes: ["🌐 Google マップに対応(設定タブでLeaflet/Googleを切替可能)", "Google版でも圃場を囲む・頂点ドラッグ・面積計算・ナビが利用可能", "衛星写真+道路名を同時表示(hybridモード)", "APIキーは設定タブで入力し、この端末にのみ保存(ソースコードに含めない設計)", "設定タブに「この端末のデータを消去」ボタンを追加(端末譲渡・売却前に利用)"]
-  }, {
-    ver: "v8.18",
-    date: "2026-07",
-    isNew: false,
-    notes: ["🏠 ホームタブを廃止し調合タブに戻す", "⚠ 農薬警告をヘッダー直下の帯に統合(全タブで常時表示)", "地図タブをPC・デスクトップでフルワイド表示に対応", "使い方ガイドをv8.18の構成に完全更新"]
-  }, {
-    ver: "v8.17",
-    date: "2026-07",
-    isNew: false,
-    notes: ["バージョン履歴を折りたたみ式に(タップで開閉)", "最新バージョンに「New」バッジを追加"]
-  }, {
-    ver: "v8.16",
-    date: "2026-07",
-    isNew: false,
-    notes: ["農薬使用回数警告機能追加(上限3回)", "圃場登録をデータベースタブに一本化"]
-  }, {
-    ver: "v8.15",
-    date: "2026-07",
-    isNew: false,
-    notes: ["設定タブに使い方ガイド・バージョン履歴を追加", "地図タブのレスポンシブ改善・OSM切替追加"]
-  }, {
-    ver: "v8.14",
-    date: "2026-07",
-    isNew: false,
-    notes: ["作業リストをシンプルに整理(実績入力に変更)", "圃場名を大きく太く・作物名を非表示に"]
-  }, {
-    ver: "v8.13",
-    date: "2026-07",
-    isNew: false,
-    notes: ["地図を大きく・最大ズームアップ・頂点ドラッグ調整", "作業リストの並べ替えをドラッグ&ドロップに"]
-  }, {
-    ver: "v8.12",
-    date: "2026-07",
-    isNew: false,
-    notes: ["作業タブに薬剤適用(全圃場一括/個別/プリセット)を新設"]
-  }, {
-    ver: "v8.11",
-    date: "2026-07",
-    isNew: false,
-    notes: ["🗺 地図タブ新設(衛星写真・圃場登録・ナビ・GPS)"]
-  }, {
-    ver: "v8.10",
-    date: "2026-07",
-    isNew: false,
-    notes: ["⚙ 設定タブ追加、送信中止・再開、共有シート方式"]
-  }, {
-    ver: "v8.9",
-    date: "2026-07",
-    isNew: false,
-    notes: ["10aあたり投下量から予定薬液量を一括計算"]
-  }, {
-    ver: "v8.8",
-    date: "2026-07",
-    isNew: false,
-    notes: ["前回と同じ薬液・未送信バッジ・自動リトライ"]
-  }].map(v => {
+  }, collapsibleHead("バージョン履歴", openSec.history, () => toggleSec("history")), openSec.history && APP_HISTORY.map(v => {
     const open = openVer[v.ver] != null ? openVer[v.ver] : v.isNew;
     return /*#__PURE__*/React.createElement("div", {
       key: v.ver,
