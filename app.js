@@ -3973,7 +3973,7 @@ function App() {
     shareOn,
     setShareOn,
     teamCode,
-    setTab,
+    setTab: goTab,
     flash,
     resultPendingCount,
     pushResults,
@@ -4034,7 +4034,8 @@ function App() {
       color: "#8a2f1c"
     }
   }, "他", chemWarnings.length - 2, "件"))), toast && /*#__PURE__*/React.createElement("div", {
-    style: S.toast
+    style: S.toast,
+    className: "app-toast"
   }, toast), /*#__PURE__*/React.createElement("main", {
     style: tab === "map" ? S.mainFull : S.main
   }, tab === "calc" && /*#__PURE__*/React.createElement(CalcTab, {
@@ -4992,7 +4993,10 @@ class WorkUiBoundary extends React.Component {
 // 数字の入力をそろえる。全角も受け、数字と小数点以外を除き、2つ目以降の小数点も除く。
 // かな入力の小数点は「。」になるので小数点として扱う(除くと 0。8 が 08 になり、量が10倍になる)
 function normalizeNumText(v) {
-  const t = String(v == null ? "" : v).normalize("NFKC").replace(/。/g, ".").replace(/[^0-9.]/g, "");
+  const raw = String(v == null ? "" : v).normalize("NFKC").replace(/。/g, ".");
+  // 「500〜1000」「1e3」「1/1000」などを貼り付けたとき、数字だけつなぐと別の量になる。空にして入れ直してもらう
+  if (/[0-9.][^0-9.,\s]+[0-9.]/.test(raw)) return "";
+  const t = raw.replace(/[^0-9.]/g, "");
   const i = t.indexOf(".");
   return i < 0 ? t : t.slice(0, i + 1) + t.slice(i + 1).replace(/\./g, "");
 }
@@ -6279,9 +6283,8 @@ function useDoubleTap() {
   const last = useRef({ t: -1e9, x: 0, y: 0 });
   return (e) => {
     const { t, x, y } = last.current;
-    if (e.detail > 0 && e.timeStamp - t < 600 && Math.hypot(e.clientX - x, e.clientY - y) < 30) return true;
     last.current = { t: e.timeStamp, x: e.clientX, y: e.clientY };
-    return false;
+    return e.detail > 0 && e.timeStamp - t < 600 && Math.hypot(e.clientX - x, e.clientY - y) < 30;
   };
 }
 
@@ -6489,7 +6492,7 @@ function WorkTabNew(p) {
 function AxCalcTab(p) {
   const AX = window.Astryx;
   const v = useCalcTab(p);
-  return React.createElement(AxShell, { className: "ax no-print" }, React.createElement(AX.SegmentedControl, { label: "表示の切り替え", layout: "fill", value: v.calcView, onChange: v.chooseView }, React.createElement(AX.SegmentedControlItem, { value: "calc", label: "調合電卓" }), React.createElement(AX.SegmentedControlItem, { value: "chem", label: "登録薬剤" })), v.calcView === "chem" ? React.createElement(AxChemMaster, { p }) : React.createElement(AxCalc, { p, v }));
+  return React.createElement(AxShell, { className: "ax" }, React.createElement(AX.SegmentedControl, { label: "表示の切り替え", layout: "fill", value: v.calcView, onChange: v.chooseView }, React.createElement(AX.SegmentedControlItem, { value: "calc", label: "調合電卓" }), React.createElement(AX.SegmentedControlItem, { value: "chem", label: "登録薬剤" })), v.calcView === "chem" ? React.createElement(AxChemMaster, { p }) : React.createElement(AxCalc, { p, v }));
 }
 
 // 量る単位。粉・粒は g、液体は mL
@@ -6510,7 +6513,7 @@ function AxCalc({ p, v }) {
   return React.createElement(React.Fragment, null, React.createElement(AxPickSheet, { isOpen: v.pickFor !== null, onClose: () => v.setPickFor(null), title: "登録薬剤から選ぶ", list: p.chemMaster, onPick: v.onPick }, v.pickFor === "new" && React.createElement(AX.Button, { width: "100%", label: "手入力で追加", onClick: () => {
     p.addChem();
     v.setPickFor(null);
-  } })), React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, React.createElement("h2", null, "作る薬液の量"), React.createElement(AX.SegmentedControl, { label: "量の決め方", layout: "fill", value: p.mode, onChange: p.setMode }, React.createElement(AX.SegmentedControlItem, { value: "direct", label: "総量を入れる" }), React.createElement(AX.SegmentedControlItem, { value: "area", label: "面積から出す" })), p.mode === "direct" ? React.createElement(AxNumber, { label: "総量(L)", value: p.totalL, onChange: p.setTotalL }) : React.createElement(React.Fragment, null, React.createElement("div", { className: "ax-two" }, React.createElement(AxNumber, { label: "散布面積(a)", value: p.areaA, onChange: p.setAreaA }), React.createElement(AxNumber, { label: "10aあたり(L)", value: p.ratePer10a, onChange: p.setRatePer10a })), React.createElement("p", { className: "ax-total num" }, "必要な総量 ", React.createElement("b", null, fmt(p.effTotalL, 2)), " L")))), React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, React.createElement("h2", null, "薬剤と希釈倍率"), v.dayList.length > 0 && (v.daySame ? React.createElement("p", { className: "ax-same num" }, dateLabel(p.workDate), "の薬剤と同じです(", v.dayNames, ")") : React.createElement("button", { type: "button", className: "ax-use", onClick: p.loadDayChems }, React.createElement("b", null, dateLabel(p.workDate), "の薬剤を使う"), React.createElement("span", { className: "num" }, v.dayNames))), p.lastMix && p.lastMix.length > 0 && React.createElement(AX.Button, { width: "100%", label: "前回と同じ薬液を読み込む", onClick: p.loadLastMix }), p.calc.map((c, i) => React.createElement("div", { key: c.id, className: "ax-chem" }, React.createElement("div", { className: "ax-row" }, React.createElement("b", { className: "ax-dot", style: { "--c": c.color } }, "薬剤", i + 1), c.valid && p.totalMl > 0 && React.createElement("span", { className: "ax-now num" }, fmt(c.ml), " ", React.createElement("small", null, axAmountUnit(c))), p.chems.length > 1 && React.createElement("button", { type: "button", className: "ax-text end", "aria-label": "薬剤" + (i + 1) + "を外す", onClick: (e) => {
+  } })), React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, React.createElement("h2", null, "作る薬液の量"), React.createElement(AX.SegmentedControl, { label: "量の決め方", layout: "fill", value: p.mode, onChange: p.setMode }, React.createElement(AX.SegmentedControlItem, { value: "direct", label: "総量を入れる" }), React.createElement(AX.SegmentedControlItem, { value: "area", label: "面積から出す" })), p.mode === "direct" ? React.createElement(AxNumber, { label: "総量(L)", value: p.totalL, onChange: p.setTotalL }) : React.createElement(React.Fragment, null, React.createElement("div", { className: "ax-two" }, React.createElement(AxNumber, { label: "散布面積(a)", value: p.areaA, onChange: p.setAreaA }), React.createElement(AxNumber, { label: "10aあたり(L)", value: p.ratePer10a, onChange: p.setRatePer10a })), React.createElement("p", { className: "ax-total num" }, "必要な総量 ", React.createElement("b", null, fmt(p.effTotalL, 2)), " L")))), React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, React.createElement("h2", null, "薬剤と希釈倍率"), v.dayList.length > 0 && (v.daySame ? React.createElement("p", { className: "ax-same num" }, dateLabel(p.workDate), "の薬剤と同じです(", v.dayNames, ")") : React.createElement("button", { type: "button", className: "ax-use", onClick: p.loadDayChems }, React.createElement("b", null, dateLabel(p.workDate), "の薬剤を使う"), React.createElement("span", { className: "num" }, v.dayNames))), p.lastMix && p.lastMix.length > 0 && React.createElement(AX.Button, { width: "100%", label: "前回と同じ薬液を読み込む", onClick: p.loadLastMix }), p.calc.map((c, i) => React.createElement("div", { key: c.id, className: "ax-chem", role: "group", "aria-label": "薬剤" + (i + 1) }, React.createElement("div", { className: "ax-row" }, React.createElement("b", { className: "ax-dot", style: { "--c": c.color } }, "薬剤", i + 1), c.valid && p.totalMl > 0 && React.createElement("span", { className: "ax-now num" }, fmt(c.ml), " ", React.createElement("small", null, axAmountUnit(c))), p.chems.length > 1 && React.createElement("button", { type: "button", className: "ax-text end", "aria-label": "薬剤" + (i + 1) + "を外す", onClick: (e) => {
     if (!isDoubleTap(e)) p.removeChem(c.id);
   } }, "外す")), React.createElement("div", { className: "ax-row end" }, React.createElement(AX.TextInput, { label: "薬剤名", value: c.name, placeholder: "登録済みは候補を表示", width: "100%", list: "ax-chemlist", onChange: (t) => p.updateChemName(c.id, t) }), React.createElement(AX.Button, { label: "選ぶ", onClick: () => v.setPickFor(c.id) })), React.createElement("div", { className: hasRate ? "ax-two" : "" }, React.createElement(AxNumber, { label: "希釈倍率(倍)", value: c.ratio, placeholder: "例: 1000", onChange: (t) => p.update(c.id, "ratio", t) }), hasRate && React.createElement(AxNumber, { label: "10aあたり(" + axAmountUnit(c) + ")", value: c.mlPer10a, onChange: (t) => p.update(c.id, "mlPer10a", t) })), range[c.id] || c.vMin || c.vMax ? React.createElement("div", null, React.createElement("p", { className: "ax-sub" }, "使用液量の範囲(L/10a)"), React.createElement("div", { className: "ax-two" }, React.createElement(AxNumber, { label: "下限", value: c.vMin, onChange: (t) => setV(c, "vMin", t) }), React.createElement(AxNumber, { label: "上限", value: c.vMax, onChange: (t) => setV(c, "vMax", t) }))) : React.createElement("button", { type: "button", className: "ax-text", onClick: () => setRange({ ...range, [c.id]: true }) }, "使用液量の範囲を入れる(混用の確認用)"))), React.createElement("datalist", { id: "ax-chemlist" }, p.chemMaster.map((m) => React.createElement("option", { key: m.name, value: m.name }))), React.createElement(AX.Button, { width: "100%", label: "薬剤を追加", onClick: () => v.setPickFor("new") }))), React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, React.createElement("h2", null, "調合結果"), mix.noCommonV && React.createElement(AX.Banner, { status: "error", title: "1回の散布では混用できません", description: "使用液量の共通範囲がありません(下限の最大 " + r2(mix.vLo) + " > 上限の最小 " + r2(mix.vHi) + " L/10a)。" }), mix.tooConc && React.createElement(AX.Banner, { status: "error", title: "濃すぎます(水が入りません)", description: "1÷倍率 の合計が " + r2(mix.concSum) + " で、1以上です。倍率の大きい剤に見直すか、剤数を減らしてください。" }), p.over && !mix.tooConc && React.createElement(AX.Banner, { status: "error", title: "薬剤の合計が総量を超えています", description: "倍率か総量を見直してください。" }), mix.hasRange && !mix.noCommonV && React.createElement(AX.Banner, { status: "info", title: "使える投下量 " + r2(mix.vLo) + " 〜 " + r2(mix.vHi) + " L/10a", description: "「面積から出す」の10aあたりを、この範囲に収めてください。" }), React.createElement("div", { className: "ax-res" }, React.createElement("div", { className: "ax-resrow water" }, React.createElement("span", null, "水"), React.createElement("span", { className: "num" }, React.createElement("b", null, waterOk ? fmtL(p.waterMl) : "—"), " L", waterOk && React.createElement("small", null, fmt(p.waterMl), " mL"))), valid.map((c) => React.createElement("div", { key: c.id, className: "ax-resrow" }, React.createElement("span", { className: "ax-dot", style: { "--c": c.color } }, c.name || "(無名)", React.createElement("small", { className: "num" }, formLabel(c.form), "・", fmt(parseFloat(c.ratio)), "倍")), React.createElement("span", { className: "num" }, React.createElement("b", null, p.totalMl > 0 ? fmt(c.ml) : "—"), " ", axAmountUnit(c)))), p.totalMl > 0 && React.createElement("p", { className: "ax-sub num ax-all" }, "全量 ", fmtL(p.totalMl), " L")), valid.length === 0 && React.createElement("p", { className: "ax-sub" }, "希釈倍率を入れると、ここに薬剤の量が出ます。"), p.mixOrder.length > 0 && React.createElement("div", null, React.createElement("h3", null, "混ぜる順番の目安"), React.createElement("ol", { className: "ax-ol" }, React.createElement("li", null, "タンクに水を半量ほど入れる"), p.mixOrder.map((c) => React.createElement("li", { key: c.id }, React.createElement("span", null, React.createElement("b", null, c.name || "(無名)"), " ", React.createElement("span", { className: "num" }, fmt(c.ml), " ", axAmountUnit(c)), " を入れてよく撹拌する"))), React.createElement("li", null, "残りの水を加えて全量にする"))), React.createElement("p", { className: "ax-note" }, "順番は一般的な剤型順の目安です。", React.createElement("b", null, "混用の可否と順番は、必ず各薬剤のラベル・メーカーの指示を優先してください。")), React.createElement("p", { className: "ax-sub" }, "タンク1杯分の計算です。記録に残る薬剤は「作業」タブの「薬剤」で決めます。"))));
 }
@@ -6523,8 +6526,11 @@ function AxChemMaster({ p }) {
   const { ec, setEc } = m;
   const [askNode, ask] = useAxAsk();
   const [hand, setHand] = useState(false);
-  const name = m.editChem;
-  return React.createElement(React.Fragment, null, askNode, m.chemSearchOpen && React.createElement(AxChemSearch, { existingNames: p.chemMaster.map((c) => c.name), onPick: (c) => p.addChemMaster({ name: c.name, use: c.use, form: refineFormByName(c.name, c.form) }), onCancel: () => m.setChemSearchOpen(false) }), React.createElement(AX.BottomSheet, { isOpen: name !== null, onOpenChange: (o) => {
+  // 閉じる動きの間も、中身を出しておく
+  const shown = useRef(null);
+  if (m.editChem !== null) shown.current = m.editChem;
+  const name = shown.current;
+  return React.createElement(React.Fragment, null, askNode, m.chemSearchOpen && React.createElement(AxChemSearch, { existingNames: p.chemMaster.map((c) => c.name), onPick: (c) => p.addChemMaster({ name: c.name, use: c.use, form: refineFormByName(c.name, c.form) }), onCancel: () => m.setChemSearchOpen(false) }), React.createElement(AX.BottomSheet, { isOpen: m.editChem !== null, onOpenChange: (o) => {
     if (!o) m.setEditChem(null);
   }, label: "薬剤の編集", height: "hug" }, name !== null && React.createElement("div", { className: "ax-sheet" }, React.createElement("h2", null, name), React.createElement(AxChemFields, { use: ec.use, setUse: (use) => setEc({ ...ec, use }), form: ec.form, setForm: (form) => setEc({ ...ec, form }), max: ec.maxUse, setMax: (maxUse) => setEc({ ...ec, maxUse }) }), React.createElement(AX.Button, { variant: "primary", size: "lg", width: "100%", label: "保存", onClick: () => {
     p.editChemMaster(name, { form: ec.form, use: ec.use, maxUse: parseFloat(ec.maxUse) || 0 });

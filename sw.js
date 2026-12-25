@@ -48,6 +48,7 @@ const VERSION_MARKS = {
   "./": '<meta name="app-version" content="' + VERSION + '"',
   "./index.html": '<meta name="app-version" content="' + VERSION + '"',
   "./app.js": 'const APP_VERSION = "' + VERSION + '"',
+  "./worktab.css": VERSION + " */",
 };
 function checkVersion(url, res) {
   const mark = VERSION_MARKS[url];

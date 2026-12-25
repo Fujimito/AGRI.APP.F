@@ -1,3 +1,4 @@
+/* 版の印(sw.js が、古いファイルの混ざりを見つけるのに使う): v9.65 */
 /* 新しい画面(v9.64〜)の配置。部品そのものの見た目は astryx.css。
    すべて ax で始まる名前の中だけに効かせ、以前の画面には影響させない。
    決まり: 押せる部分は48px以上(主なボタン56px)、入力欄の文字16px以上、補足13px以上 */
@@ -121,6 +122,9 @@
 .ax-kv { display: grid; grid-template-columns: auto 1fr; gap: 10px 16px; margin: 0; }
 .ax-kv dt { color: #4A5A50; }
 .ax-kv dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
+
+/* 知らせは上部のボタンに重ねず、その下に出す */
+.axh ~ .app-toast { top: 66px !important; }
 
 /* 下のタブ。重なり順は以前のタブと同じ(地図より上、知らせより下) */
 .axt { position: relative; z-index: 850; display: flex; justify-content: center; background: #fff; border-top: 1px solid #D3DCCB; padding-bottom: env(safe-area-inset-bottom); }

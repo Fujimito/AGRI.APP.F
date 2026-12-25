@@ -90,6 +90,7 @@ eq("知らない値は既定にする", t.workUiOf("x", true), "new");
 
 // ── 数字の入力の整え方(v9.64) ──────────────────────────
 eq("句点は小数点、桁区切りは除く", ["0。8", "０。８", "1,000"].map(t.normalizeNumText), ["0.8", "0.8", "1000"]);
+eq("数字の間に別の文字がある貼り付けは空にする", ["500〜1000", "1e3", "1/1000", "1、5", "8倍", "10 000"].map(t.normalizeNumText), ["", "", "", "", "8", "10000"]);
 eq("欄を離れたときの整え方", ["1000.", "08", ".5", ".", "", "1.50", "0.8"].map(t.tidyNumText), ["1000", "8", "0.5", "", "", "1.5", "0.8"]);
 eq("数字の整え方", ["０．８", "1.5.2", "8 L", "", null, "-3", ".5", 16].map(t.normalizeNumText), ["0.8", "1.52", "8", "", "", "3", ".5", "16"]);
 
@@ -2067,6 +2068,7 @@ eq("版数 app.js と sw.js が一致", swVer, t.APP_VERSION);
   const used = [...html.matchAll(/<script src="([^"]+)"|<link rel="stylesheet" href="([^"]+)"/g)].map(m => m[1] || m[2])
     .filter(f => !/react(-dom)?\.production/.test(f));
   // sw.js は取り込むときにこの印を見て、古い index.html が混ざっていないかを確かめる
+  eq("worktab.css の版の印が同じ", fs.readFileSync(path.join(__dirname, "../worktab.css"), "utf8").split("\n")[0].endsWith(" " + t.APP_VERSION + " */"), true);
   eq("index.html の版の印が同じ", (html.match(/<meta name="app-version" content="([^"]+)"/) || [])[1], t.APP_VERSION);
   eq("index.html が読むファイルを拾えている", used.length >= 4, true);
   eq("index.html が読むファイルは全部控える", used.filter(f => !core.includes(f)), []);

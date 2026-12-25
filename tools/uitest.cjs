@@ -438,7 +438,12 @@ const TESTS = {
       check(width + "px 下のタブ", await audit(b.page, ".axt"), []);
       check(width + "px 上部が1段", (await b.page.locator(".axh").boundingBox()).height < 60, true);
       if (process.env.UITEST_SHOTS) await b.page.screenshot({ path: path.join(process.env.UITEST_SHOTS, width + "-frame.png") });
+      await b.btn("前回と同じ薬液を読み込む").click();
+      await b.page.locator(".app-toast").waitFor();
+      check(width + "px 知らせが上部に重ならない", await b.page.evaluate(() => { const t = document.querySelector(".app-toast"); return !!t && t.getBoundingClientRect().top >= document.querySelector(".axh").getBoundingClientRect().bottom; }), true);
+      await b.page.locator("main").evaluate(el => { el.scrollTop = 400; });
       await b.page.locator(".axh-send").click();
+      check(width + "px 作業タブの先頭から", await b.page.locator("main").evaluate(el => el.scrollTop), 0);
       check(width + "px 押すと作業タブへ", await b.page.locator(".axt [aria-current]").innerText(), "作業");
       await b.close();
     }));
@@ -511,8 +516,8 @@ const TESTS = {
     const off = a.btn("薬剤2を外す");
     await off.scrollIntoViewIfNeeded();
     const box = await off.boundingBox();
-    for (const wait of [150, 100]) { await a.page.mouse.click(box.x + 20, box.y + 20); await a.page.waitForTimeout(wait); }
-    check("素早く2回押しても1つだけ外れる", await a.page.getByLabel("薬剤名").count(), 3);
+    for (const wait of [300, 330, 100]) { await a.page.mouse.click(box.x + 20, box.y + 20); await a.page.waitForTimeout(wait); }
+    check("続けて3回押しても1つだけ外れる", await a.page.getByLabel("薬剤名").count(), 3);
     await a.btn("薬剤3を外す").click();
     await a.page.waitForTimeout(700);
     await a.page.getByLabel("薬剤名").nth(1).fill("見本顆粒水和剤");
@@ -702,7 +707,7 @@ const TESTS = {
     const v963 = appCopy("700261e"); // v9.63
     const v964 = appCopy("937cd16"); // v9.64
     const old = appCopy(OLD), cur = appCopy(), next = appCopy();
-    for (const f of ["app.js", "sw.js", "index.html"]) {
+    for (const f of ["app.js", "sw.js", "index.html", "worktab.css"]) {
       const p = path.join(next, f);
       fs.writeFileSync(p, fs.readFileSync(p, "utf8").replaceAll(now, "v9.999"));
     }
@@ -715,6 +720,12 @@ const TESTS = {
       run("v9.63 から、途中で切れた", v963, cur, { blocked: ["astryx.css"] }, "v9.63"),
       run("v9.64 から、更新が完了", v964, cur, {}, now),
       run("v9.64 から、途中で切れた", v964, cur, { blocked: ["worktab.css"] }, "v9.64"),
+      run("古い worktab.css が混ざった直後", v964, cur, { stale: { "worktab.css": v964 } }, "v9.64"),
+      run("古い worktab.css のあと、配信が直った", v964, cur, { stale: { "worktab.css": v964 } }, now, async (a, reload) => {
+        a.server.stale = {};
+        await reload();
+        await a.page.waitForTimeout(3000);
+      }),
       run("次の版へ、更新が完了", cur, next, {}, "v9.999"),
       // 公開直後に古いファイルが混ざって届いた場合。取り込まずに待ち、そろったら更新する
       ...["index.html", "app.js"].flatMap(f => [
