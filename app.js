@@ -6297,7 +6297,7 @@ function useDoubleTap() {
   };
 }
 
-// 画面を閉じた押下のすぐあと、同じ場所への押下を受けない。素早く2回押すと、後ろのボタンに当たるため
+// 画面を開いたり閉じたりした押下のすぐあと、同じ場所への押下を受けない。素早く2回押すと、入れ替わったボタンに当たるため
 function swallowSecondTap() {
   const e = window.event;
   if (!e || e.type !== "click" || !e.detail) return;
@@ -6758,7 +6758,7 @@ function AxMapTop({ v }) {
   const AX = window.Astryx;
   const { p, listOnly, status } = v;
   const a = useAddressSearch({ flash: p.flash, onFound: v.onFound });
-  return React.createElement(AxShell, { className: "ax ax-maptop" }, React.createElement(AX.SegmentedControl, { label: "表示の切り替え", layout: "fill", value: listOnly ? "list" : "map", onChange: (x) => v.setListOnly(x === "list") }, React.createElement(AX.SegmentedControlItem, { value: "map", label: "地図" }), React.createElement(AX.SegmentedControlItem, { value: "list", label: "圃場一覧" })), !listOnly && !v.drawing && status === "ready" && React.createElement("form", { className: "ax-row end", onSubmit: (e) => {
+  return React.createElement(AxShell, { className: "ax ax-maptop" }, React.createElement(AX.SegmentedControl, { label: "表示の切り替え", layout: "fill", value: listOnly ? "list" : "map", onChange: (x) => v.setListOnly(x === "list") }, React.createElement(AX.SegmentedControlItem, { value: "map", label: "地図" }), React.createElement(AX.SegmentedControlItem, { value: "list", label: "圃場一覧" })), !listOnly && status === "ready" && React.createElement("form", { className: "ax-row end", onSubmit: (e) => {
     e.preventDefault();
     a.search();
   } }, React.createElement(AX.TextInput, { label: "住所・地名で地図を動かす", width: "100%", value: a.q, onChange: (t) => a.setQ(t) }), React.createElement(AX.Button, { type: "submit", label: a.busy ? "検索中" : "移動", isDisabled: a.busy || !a.q.trim() })), !listOnly && status === "loading" && React.createElement("p", { role: "status" }, "Google マップを読み込んでいます…"), !listOnly && status === "nolib" && React.createElement("p", { role: "alert", className: "ax-note" }, "地図ライブラリを読み込めませんでした。オンラインで開き直してください。"), !listOnly && status === "error" && React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack", role: "alert" }, React.createElement("h2", null, "Google マップを読み込めませんでした"), React.createElement("p", null, "Google の地図は開くたびに通信が必要で、電波の弱い場所では失敗します。電波のある場所で「再読み込み」を押すか、電波がないところでは無料地図をご利用ください。"), React.createElement(AX.Button, { variant: "primary", size: "lg", width: "100%", label: "再読み込み", onClick: v.retryLoad }), React.createElement(AX.Button, { width: "100%", label: "設定を開く", onClick: () => p.setTab("settings") }))));
@@ -6780,14 +6780,18 @@ function useAxDraw(v) {
   const typed = f ? v.newName !== (f.name || "") || v.newCrop !== (f.crop || "") || v.newZone !== (f.area || "") : !!(v.newName || v.newCrop || v.newZone);
   const dirty = typed || (isEdit ? v.histLen > 0 : n > 0);
   const cancel = () => dirty ? ask(isEdit ? "編集をやめますか?" : "囲むのをやめますか?", isEdit ? "直した内容は保存されません。元の圃場の形と名前に戻ります。" : "打った" + n + "点と、入れた名前は消えます。登録済みの圃場は変わりません。", isEdit ? "編集をやめる" : "囲むのをやめる", v.cancelDraw, "続ける") : v.cancelDraw();
-  const clear = () => ask("打った角をすべて消しますか?", "最初から囲み直します。「1つ戻す」でも戻せません。", "すべて消す", v.resetDrawState);
+  const clear = () => ask("打った角をすべて消しますか?", "最初から囲み直します。「1つ戻す」でも戻せません。", "すべて消す", () => {
+    v.resetDrawState();
+    v.changeAddMode(true);
+  });
+  // 「動かす」「消す」のままだと、地図をタップしても打てない
   return { node, n, isEdit, mode, setMode, cancel, clear, title: isEdit ? "「" + (v.newName || "この圃場") + "」を編集" : "圃場を囲む" };
 }
 
 // 交差の知らせと面積は、角を動かしている間は React を通さず直接書き換える(useLiveAreaReadout)。
 // そのため、出さないときも要素は置いておく
 const AxDrawArea = ({ v, n }) => React.createElement("p", { className: "ax-total num" }, "面積 ", React.createElement("b", { ref: v.areaRef }, fmt(v.drawCrossed ? 0 : v.drawArea, 2)), " a ", React.createElement("span", { className: "ax-sub" }, "角 ", n, "点"));
-const AxDrawWarn = ({ v }) => React.createElement("div", { ref: v.warnRef, role: "alert", className: "ax-cross", style: { display: v.drawCrossed ? "" : "none" } }, React.createElement("p", null, "線が交差しています。このままでは面積を正しく計算できないため登録できません。角を動かして直すか、下のボタンを押してください。"), React.createElement("button", { type: "button", className: "ax-use", onClick: v.fixTwist }, React.createElement("b", null, "角の並び順を直す")));
+const AxDrawWarn = ({ v, short }) => React.createElement("div", { ref: v.warnRef, role: "alert", className: "ax-cross", style: { display: v.drawCrossed ? "" : "none" } }, React.createElement("p", null, short ? "線が交差しています。このままでは登録できません。" : "線が交差しています。このままでは面積を正しく計算できないため登録できません。角を動かして直すか、下のボタンを押してください。"), React.createElement("button", { type: "button", className: "ax-use", onClick: v.fixTwist }, React.createElement("b", null, "角の並び順を直す")));
 const AxDrawTools = ({ v, d }) => {
   const AX = window.Astryx;
   return React.createElement(React.Fragment, null, React.createElement(AX.SegmentedControl, { label: "地図の角を", layout: "fill", value: d.mode, onChange: d.setMode }, React.createElement(AX.SegmentedControlItem, { value: "add", label: "足す" }), React.createElement(AX.SegmentedControlItem, { value: "move", label: "動かす" }), React.createElement(AX.SegmentedControlItem, { value: "del", label: "消す" })), React.createElement("div", { className: "ax-two" }, React.createElement(AX.Button, { width: "100%", label: "1つ戻す", isDisabled: v.histLen === 0, onClick: v.undoPt }), React.createElement(AX.Button, { width: "100%", label: "打ち直す", isDisabled: d.n === 0, onClick: d.clear })));
@@ -6805,10 +6809,16 @@ function AxMapOver({ v }) {
   const d = useAxDraw(v);
   const [naming, setNaming] = useState(false);
   if (!v.ready) return null;
-  return React.createElement(React.Fragment, null, React.createElement("div", { className: "axm-side" }, React.createElement(AxMapButton, { icon: "loc", text: "現在地", on: v.gpsOn, onClick: v.toggleGps }), React.createElement(AxMapButton, { icon: v.photo ? "map" : "photo", text: v.photo ? "地図" : "写真", say: v.photo ? "地図表示に替える" : "衛星写真に替える", onClick: v.toggleTile }), React.createElement(AxMapButton, { icon: fullMap ? "unfull" : "full", text: fullMap ? "戻す" : "全画面", say: fullMap ? "全画面をやめる" : "地図を全画面で見る", onClick: () => v.setFullMap(!fullMap) }), p.mapEngine === "google" && p.gmapId && !drawing && React.createElement(AxMapButton, { icon: "turn", text: p.mapVector ? "回転優先" : "地名優先", say: p.mapVector ? "いまは回転優先。地名優先に替える" : "いまは地名優先。回転優先に替える", onClick: () => {
+  return React.createElement(React.Fragment, null, React.createElement("div", { className: "axm-side" }, React.createElement(AxMapButton, { icon: "loc", text: "現在地", on: v.gpsOn, onClick: v.toggleGps }), React.createElement(AxMapButton, { icon: v.photo ? "map" : "photo", text: v.photo ? "地図" : "写真", say: v.photo ? "地図表示に替える" : "衛星写真に替える", onClick: v.toggleTile }), React.createElement(AxMapButton, { icon: fullMap ? "unfull" : "full", text: fullMap ? "戻す" : "全画面", say: fullMap ? "全画面をやめる" : "地図を全画面で見る", onClick: () => v.setFullMap(!fullMap) }), p.mapEngine === "google" && p.gmapId && !fullMap && !drawing && React.createElement(AxMapButton, { icon: "turn", text: p.mapVector ? "回転優先" : "地名優先", say: p.mapVector ? "いまは回転優先。地名優先に替える" : "いまは地名優先。回転優先に替える", onClick: () => {
     p.setMapVector(!p.mapVector);
     p.flash(p.mapVector ? "地名優先にしました。地名が必ず出ますが、地図は回せません" : "回転優先にしました。指で回せますが、地名はGoogle Cloudの設定次第です");
-  } })), !drawing && React.createElement("div", { className: "axm-main" }, React.createElement(AxShell, { className: "ax" }, fullMap && React.createElement("p", { className: "axm-hint" }, "圃場をタップすると形を直せます"), React.createElement(AX.Button, { variant: "primary", size: "lg", width: "100%", label: "圃場を囲む", onClick: v.startDraw }))), drawing && fullMap && React.createElement("div", { className: "axm-draw" }, React.createElement(AxShell, { className: "ax" }, d.node, React.createElement(AxDrawWarn, { v }), React.createElement("div", { className: "ax-row between" }, React.createElement(AxDrawArea, { v, n: d.n }), React.createElement("button", { type: "button", className: "ax-text end", onClick: d.cancel }, "やめる")), React.createElement(AxDrawTools, { v, d }), React.createElement(AX.Button, { variant: "primary", size: "lg", width: "100%", label: d.isEdit ? "名前を確かめて保存へ" : "名前を入れて登録へ", isDisabled: d.n < 3 || v.drawCrossed, onClick: () => setNaming(true) }), React.createElement(AX.BottomSheet, { isOpen: naming, onOpenChange: setNaming, label: d.isEdit ? "圃場を保存" : "圃場を登録", height: "hug" }, React.createElement("div", { className: "ax-sheet" }, React.createElement("h2", null, d.isEdit ? "圃場を保存" : "圃場を登録"), React.createElement("p", { className: "ax-sub num" }, "角 ", d.n, "点 ・ 面積 ", fmt(v.drawArea, 2), " a"), React.createElement(AxDrawForm, { v, d, onSave: () => {
+  } })), !drawing && React.createElement("div", { className: "axm-main" }, React.createElement(AxShell, { className: "ax" }, fullMap && React.createElement("p", { className: "axm-hint" }, "圃場をタップすると形を直せます"), React.createElement(AX.Button, { variant: "primary", size: "lg", width: "100%", label: "圃場を囲む", onClick: () => {
+    swallowSecondTap();
+    v.startDraw();
+  } }))), drawing && fullMap && React.createElement("div", { className: "axm-draw" }, React.createElement(AxShell, { className: "ax" }, d.node, React.createElement(AxDrawWarn, { v, short: true }), React.createElement("div", { className: "ax-row between" }, React.createElement(AxDrawArea, { v, n: d.n }), React.createElement("button", { type: "button", className: "ax-text end", onClick: d.cancel }, "やめる")), React.createElement(AxDrawTools, { v, d }), React.createElement(AX.Button, { variant: "primary", size: "lg", width: "100%", label: d.isEdit ? "名前を確かめて保存へ" : "名前を入れて登録へ", isDisabled: d.n < 3 || v.drawCrossed, onClick: () => {
+    swallowSecondTap();
+    setNaming(true);
+  } }), React.createElement(AX.BottomSheet, { isOpen: naming, onOpenChange: setNaming, label: d.isEdit ? "圃場を保存" : "圃場を登録", height: "hug" }, React.createElement("div", { className: "ax-sheet" }, React.createElement("h2", null, d.isEdit ? "圃場を保存" : "圃場を登録"), React.createElement("p", { className: "ax-sub num" }, "角 ", d.n, "点 ・ 面積 ", fmt(v.drawArea, 2), " a"), React.createElement(AxDrawForm, { v, d, onSave: () => {
     swallowSecondTap();
     setNaming(false);
     v.saveDraw();
@@ -6823,7 +6833,10 @@ function AxMapForm({ v }) {
   const AX = window.Astryx;
   const d = useAxDraw(v);
   if (!v.drawing || v.listOnly || v.fullMap) return null;
-  return React.createElement(AxShell, { className: "ax axm-form" }, d.node, React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, React.createElement("div", { className: "ax-row between" }, React.createElement("h2", null, d.title), React.createElement("button", { type: "button", className: "ax-text end", onClick: d.cancel }, "やめる")), d.isEdit && React.createElement("p", { className: "ax-sub" }, "「この圃場を保存」を押すまで、元の圃場は変わりません。"), React.createElement(AxDrawArea, { v, n: d.n }), React.createElement(AxDrawWarn, { v }), React.createElement("p", { className: "ax-sub" }, d.mode === "add" ? "地図をタップして、圃場の角を順に打ちます(3点以上)。打った角はドラッグで動かせます。" : d.mode === "del" ? "消したい角をタップします。" : "角をドラッグして動かします。地図をタップしても角は増えません。", d.mode !== "del" && d.n > 1 && "角と角の間の小さな丸をドラッグすると、途中に角を足せます(触れただけでは増えません)。"), React.createElement(AxDrawTools, { v, d }), React.createElement(AxDrawForm, { v, d, onSave: v.saveDraw }))));
+  return React.createElement(AxShell, { className: "ax axm-form" }, d.node, React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, React.createElement("div", { className: "ax-row between" }, React.createElement("h2", null, d.title), React.createElement("button", { type: "button", className: "ax-text end", onClick: d.cancel }, "やめる")), d.isEdit && React.createElement("p", { className: "ax-sub" }, "「この圃場を保存」を押すまで、元の圃場は変わりません。"), React.createElement(AxDrawArea, { v, n: d.n }), React.createElement(AxDrawWarn, { v }), React.createElement("p", { className: "ax-sub" }, d.mode === "add" ? "地図をタップして、圃場の角を順に打ちます(3点以上)。打った角はドラッグで動かせます。" : d.mode === "del" ? "消したい角をタップします。" : "角をドラッグして動かします。地図をタップしても角は増えません。", d.mode !== "del" && d.n > 1 && "角と角の間の小さな丸をドラッグすると、途中に角を足せます(触れただけでは増えません)。"), React.createElement(AxDrawTools, { v, d }), React.createElement(AxDrawForm, { v, d, onSave: () => {
+    swallowSecondTap();
+    v.saveDraw();
+  } }))));
 }
 
 // 圃場一覧。行を押すと、その圃場の操作が下から出る
@@ -6854,7 +6867,11 @@ function AxFieldList({ v }) {
     setZone(null);
   });
   return React.createElement(AxShell, { className: "ax" }, askNode, React.createElement(AX.BottomSheet, { isOpen: !!f, onOpenChange: (o) => {
-    if (!o) shut();
+    if (o) return;
+    if (v.editField) {
+      swallowSecondTap();
+      v.closeEdit();
+    } else shut();
   }, label: "圃場の操作", height: "hug" }, f && (v.editField ? React.createElement("div", { className: "ax-sheet" }, React.createElement("h2", null, "圃場を編集"), React.createElement(AX.TextInput, { label: "圃場名(必須)", width: "100%", value: mf.name, onChange: (x) => setMf({ ...mf, name: x }) }), React.createElement(AxField, { label: "作物(任意)", list: "ax-list-crops", options: p.crops, value: mf.crop, onChange: (x) => setMf({ ...mf, crop: x }) }), React.createElement(AxNumber, { label: "面積(a)", value: mf.areaA, onChange: (x) => setMf({ ...mf, areaA: x }) }), React.createElement(AxField, { label: "地区(任意)", list: "ax-list-areas", options: p.areas, value: mf.area, onChange: (x) => setMf({ ...mf, area: x }) }), React.createElement(AX.Button, { variant: "primary", size: "lg", width: "100%", label: "保存", isDisabled: !mf.name.trim(), onClick: () => {
     v.saveEdit();
     swallowSecondTap();
@@ -6896,13 +6913,22 @@ function AxFieldList({ v }) {
     swallowSecondTap();
     setRenumber(null);
     setZone(null);
-  } }))), React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, p.fields.length > 4 && React.createElement(AX.TextInput, { label: "圃場名・作物・地区で探す", type: "search", width: "100%", value: v.fq, onChange: (t) => v.setFq(t) }), React.createElement("div", { className: "ax-row between" }, React.createElement("h2", { className: "num" }, "登録済み圃場 ", v.fieldList.length, "件"), p.fields.length > 0 && React.createElement("button", { type: "button", className: "ax-text end", onClick: () => {
+  } }))), React.createElement(AX.Card, { padding: 4 }, React.createElement("div", { className: "ax-stack" }, p.fields.length > 4 && React.createElement(AX.TextInput, { label: "圃場名・作物・地区で探す", type: "search", width: "100%", value: v.fq, onChange: (t) => v.setFq(t) }), React.createElement("div", { className: "ax-row between" }, React.createElement("h2", { className: "num" }, "登録済み圃場 ", v.fq.trim() ? v.fieldList.length + "件(全" + p.fields.length + "件)" : p.fields.length + "件"), p.fields.length > 0 && React.createElement("button", { type: "button", className: "ax-text end", onClick: () => {
     setPicking(!picking);
     setSel(new Set());
-  } }, picking ? "選ぶのをやめる" : "まとめて選ぶ")), picking && (sel.size > 0 ? React.createElement(AX.Button, { width: "100%", label: "選んだ" + sel.size + "圃場をこの端末から外す", onClick: () => askOut("選んだ" + sel.size + "圃場", Array.from(sel)) }) : React.createElement("p", { className: "ax-sub" }, "この端末の一覧から外す圃場を選びます。")))), v.dupGroups.length > 0 && React.createElement(AX.Card, { padding: 0 }, React.createElement(AxFold, { open: v.dupOpen, onToggle: () => v.setDupOpen(!v.dupOpen), title: "二重に登録されている疑い " + v.dupGroups.length + "組", sub: "同じ圃場かどうか確かめてください" }, React.createElement("p", { className: "ax-sub" }, "同じ田んぼを別の端末がそれぞれ登録すると、別の圃場として扱われます。作業も防除記録も別の行になり、同じ圃場名が2行並びます。どちらを残すかは人が決めることなので、ここでは知らせるだけです。"), v.dupGroups.map((g, i) => React.createElement("div", { key: i }, React.createElement("h3", null, g.why === "name" ? "名前が同じ" : "近くにあって広さも同じ", "(", g.fields.length, "件)"), React.createElement("ul", { className: "ax-list all" }, g.fields.map((x) => React.createElement("li", { key: x.id }, React.createElement("span", null, React.createElement("b", null, x.name || "(名前なし)"), React.createElement("span", { className: "ax-sub num" }, x.areaA ? sizeOf(x.areaA) : "面積なし", " ・ ", v.hasPoly(x) ? "位置あり" : "位置なし", " ・ 作業 ", v.dupWorkCount(x.id), "件")), p.fields.some((y) => y.id === x.id) && React.createElement("button", { type: "button", className: "ax-add", "aria-label": x.name + "を開く", onClick: () => setRow(x.id) }, "開く")))))))), v.fieldGroups.length === 0 ? React.createElement("p", { className: "ax-pad ax-sub" }, p.fields.length > 0 ? "合う圃場がありません。" : "まだ圃場が登録されていません。上の「地図」に切り替えて「圃場を囲む」から登録してください。") : React.createElement(AX.Card, { padding: 0 }, v.fieldGroups.map((g) => React.createElement(AxFold, { key: g.name, open: v.isOpen(g.name), onToggle: () => v.toggleZone(g.name), title: g.name, sub: g.items.length + "圃場 ・ " + sizeOf(g.items.reduce((t, x) => t + (parseFloat(x.areaA) || 0), 0)) }, React.createElement("div", null, g.items.map((x) => {
+  } }, picking ? "選ぶのをやめる" : "まとめて選ぶ")), picking && (sel.size > 0 ? React.createElement(AX.Button, { width: "100%", label: "選んだ" + sel.size + "圃場をこの端末から外す", onClick: () => askOut("選んだ" + sel.size + "圃場", Array.from(sel)) }) : React.createElement("p", { className: "ax-sub" }, "この端末の一覧から外す圃場を選びます。")))), v.dupGroups.length > 0 && React.createElement(AX.Card, { padding: 0 }, React.createElement(AxFold, { open: v.dupOpen, onToggle: () => v.setDupOpen(!v.dupOpen), title: "二重に登録されている疑い " + v.dupGroups.length + "組", sub: "同じ圃場かどうか確かめてください" }, React.createElement("p", { className: "ax-sub" }, "同じ田んぼを別の端末がそれぞれ登録すると、別の圃場として扱われます。作業も防除記録も別の行になり、同じ圃場名が2行並びます。どちらを残すかは人が決めることなので、ここでは知らせるだけです。"), v.dupGroups.map((g, i) => React.createElement("div", { key: i }, React.createElement("h3", null, g.why === "name" ? "名前が同じ" : "近くにあって広さも同じ", "(", g.fields.length, "件)"), React.createElement("ul", { className: "ax-list all" }, g.fields.map((x) => React.createElement("li", { key: x.id }, React.createElement("span", null, React.createElement("b", null, x.name || "(名前なし)"), React.createElement("span", { className: "ax-sub num" }, x.areaA ? sizeOf(x.areaA) : "面積なし", " ・ ", v.hasPoly(x) ? "位置あり" : "位置なし", " ・ 作業 ", v.dupWorkCount(x.id), "件")), p.fields.some((y) => y.id === x.id) && React.createElement("button", { type: "button", className: "ax-add", "aria-label": x.name + "を開く", onClick: () => {
+    swallowSecondTap();
+    setRow(x.id);
+  } }, "開く")))))))), v.fieldGroups.length === 0 ? React.createElement("p", { className: "ax-pad ax-sub" }, p.fields.length > 0 ? "合う圃場がありません。" : "まだ圃場が登録されていません。上の「地図」に切り替えて「圃場を囲む」から登録してください。") : React.createElement(AX.Card, { padding: 0 }, v.fieldGroups.map((g) => React.createElement(AxFold, { key: g.name, open: v.isOpen(g.name), onToggle: () => v.toggleZone(g.name), title: g.name, sub: g.items.length + "圃場 ・ " + sizeOf(g.items.reduce((t, x) => t + (parseFloat(x.areaA) || 0), 0)) }, React.createElement("div", null, g.items.map((x) => {
     const body = React.createElement("span", null, React.createElement("b", null, x.name), React.createElement("span", { className: "ax-sub num" }, [x.crop || "作物未設定", sizeOf(x.areaA), !v.hasPoly(x) ? "位置未登録" : v.isHidden(x.id) ? "地図で非表示" : ""].filter(Boolean).join(" ・ ")));
-    return picking ? React.createElement("label", { key: x.id, className: "ax-line pick" }, body, React.createElement("input", { type: "checkbox", checked: v.selHas(x.id), onChange: () => v.selToggle(x.id) })) : React.createElement("button", { key: x.id, type: "button", className: "ax-line", onClick: () => setRow(x.id) }, body, React.createElement("span", { className: "ax-go" }, React.createElement(AxIcon, { n: "chevronDown" })));
-  })), React.createElement(AX.Button, { width: "100%", label: "この地区をまとめて操作", onClick: () => setZone(g.name) })))));
+    return picking ? React.createElement("label", { key: x.id, className: "ax-line pick" }, body, React.createElement("input", { type: "checkbox", checked: v.selHas(x.id), onChange: () => v.selToggle(x.id) })) : React.createElement("button", { key: x.id, type: "button", className: "ax-line", onClick: () => {
+      swallowSecondTap();
+      setRow(x.id);
+    } }, body, React.createElement("span", { className: "ax-go" }, React.createElement(AxIcon, { n: "chevronDown" })));
+  })), React.createElement(AX.Button, { width: "100%", label: "この地区をまとめて操作", onClick: () => {
+    swallowSecondTap();
+    setZone(g.name);
+  } })))));
 }
 
 // ═══════════════════ 防除記録タブ(v9.48) ═══════════════════
@@ -9369,17 +9395,19 @@ function useMapHeightFit(mapWrapRef, hidden, drawing, ready, fullMap, resize) {
       // window.innerHeight で測るとタブバーの分だけ長く出る。
       const mainEl = el.closest ? el.closest("main") : null;
       const bottom = mainEl ? mainEl.getBoundingClientRect().bottom : window.innerHeight - navH;
+      // 新しい画面は、スマホを横にしたとき地図のボタンが画面の外に出ないよう、低くてもよいことにする
+      const minH = el.classList.contains("axm") && window.innerHeight <= 520 ? 130 : 240;
       let h = bottom - el.getBoundingClientRect().top - 14;
       h = Math.min(h, (mainEl ? mainEl.clientHeight : window.innerHeight - navH) - 60);
       // 作図中は下の操作パネルに手が届くよう、画面の半分ほどに抑える
       if (drawing) h = Math.min(h, Math.round(window.innerHeight * 0.5));
-      el.style.height = Math.max(240, h) + "px";
+      el.style.height = Math.max(minH, h) + "px";
       // カードの下余白などで1画面に収まらないぶんを実測して詰める。
       // ここまでやらないと数十pxだけ縦スクロールが残る
       if (!drawing) {
         const box = mainEl || document.documentElement;
         const over = box.scrollHeight - box.clientHeight;
-        if (over > 0) el.style.height = Math.max(240, h - over) + "px";
+        if (over > 0) el.style.height = Math.max(minH, h - over) + "px";
       }
       resizeRef.current();
     };
@@ -10109,6 +10137,8 @@ function GoogleMapTab(p) {
   const startDraw = () => {
     setDrawing(true);
     drawingRef.current = true;
+    // 「圃場を囲む」の素早い2回目が地図に当たって、角が打たれるのを防ぐ
+    lastEditAtRef.current = Date.now();
     // 新規はまず点を打つところから始まるのでONで開く
     changeAddMode(true);
     resetDrawState();
@@ -11004,6 +11034,8 @@ function LeafletMapTab(p) {
   const startDraw = () => {
     setDrawing(true);
     drawingRef.current = true;
+    // 「圃場を囲む」の素早い2回目が地図に当たって、角が打たれるのを防ぐ
+    lastEditAtRef.current = Date.now();
     // 新規はまず点を打つところから始まるのでONで開く
     changeAddMode(true);
     resetDrawState();
@@ -14862,7 +14894,9 @@ function ProgressMapTab(p) {
       onClick: () => {
         // 取り消すと実散布量も消える。入れた値があるときだけ確かめる
         const run = q => {
-          q.toggleDone(sw.id);
+          // 確認を待つ間に別の端末で取り消されていると、反転して散布済に戻ってしまう
+          const now = load("tankmix:works", []).find(w => w.id === sw.id); // toggleDone と同じ所を見る
+          if (now && !!now.reported === !!sw.reported) q.toggleDone(sw.id);
           setSel(null);
         };
         if (sw.reported && parseFloat(sw.sprayedL) > 0) askThen("「" + sel.field.name + "」の散布済を取り消します。\n入力済みの実散布量 " + fmt(parseFloat(sw.sprayedL), 1) + " L も消えます。よろしいですか？", "散布済を取り消しますか?", "取り消す", run);else run(p);
